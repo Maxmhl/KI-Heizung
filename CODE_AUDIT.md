@@ -1,63 +1,96 @@
 # Code-Audit – KI-Heizung
 
 Stand: 2026-12-05  
-Geprüfter Basis-Commit: `d4f1843724cb8a27702bdeb9c5645af3584433cd`
+Basis: Repository-Stand vor Audit-Änderungen `d4f1843724cb8a27702bdeb9c5645af3584433cd`
 
-## Änderungen in diesem Branch
+## Umgesetzte Korrekturen
 
-### 1. WP-Modus exklusiv gemacht (behoben)
-Der MILP-Optimierer konnte bisher gleichzeitig positive Wärmeleistungen für Puffer und Warmwasser planen. Der Planner gibt später aber nur einen einzigen hydraulischen Modus aus. Dadurch konnte ein Teil der berechneten Wärmeleistung einem Verbraucher zugeordnet werden, den die Wärmepumpe in diesem Schritt tatsächlich nicht bedient.
+### 1. Wärmepumpen-Umschaltventil und exklusive Betriebsarten
+- Der MILP-Optimierer kann pro Zeitschritt nur Puffer **oder** Warmwasser laden.
+- Die aktuelle Ventilposition wird aus Home Assistant übernommen.
+- Ein Ventilwechsel erzwingt einen Schritt mit ausgeschaltetem Verdichter. Erst danach darf die Wärmepumpe im neuen Modus starten.
+- Ein laufender Verdichter bleibt während seiner modellierten Mindestlaufzeit im bisherigen Modus.
+- Der Planner übernimmt den Modus direkt aus der binären Optimierung und leitet ihn nicht mehr aus einem Leistungsvergleich ab.
 
-Der Optimierer hat jetzt eine binäre Modusvariable je Zeitschritt. Die Pufferleistung ist nur im Puffermodus und die WW-Leistung nur im WW-Modus zulässig. Die Gesamtleistung und Mindestleistung der WP bleiben gekoppelt. Zwei Regressionstests decken das ab.
+Das bildet die beschriebene Umschaltung über ein Ventil ab. Die tatsächliche notwendige Ventil-Laufzeit und eine eventuell längere Verdichter-Nachlauf-/Wartezeit müssen anhand der Herstellerunterlagen geprüft und bei Bedarf als konfigurierbare Sperrzeit ergänzt werden.
 
-**Annahme, die vor Inbetriebnahme bestätigt werden muss:** Die reale Hydraulik/WP-Regelung kann pro 15-Minuten-Schritt tatsächlich nur einen dieser beiden Modi bedienen. Falls beide Speicher gleichzeitig geladen werden können, muss das Modell stattdessen die reale Umschaltung und Leistungsaufteilung abbilden.
+### 2. Hochtemperatur-Puffermodell
+Die Positivteil-Funktion `max(E - e_low, 0)` ist jetzt exakt linearisiert. Der Solver kann den Hochtemperaturanteil nicht mehr künstlich manipulieren, um den schlechteren COP zu umgehen.
 
-### 2. Hochtemperatur-Anteil im Puffermodell korrigiert (behoben)
-Bisher war `hiE` nur nach unten durch `E - e_low` begrenzt. Da der Solver `hiE` beliebig groß wählen durfte, konnte er den Zuwachs `inc` klein bzw. null halten und damit den COP-Nachteil der Hochtemperatur-Ladung umgehen.
+### 3. Solver- und Komfortsicherheit
+- Nur Solverstatus „optimal“ wird akzeptiert. Eine bloße Zwischenlösung nach Zeitlimit wird nicht als Fahrplan veröffentlicht.
+- Nicht-endliche Solverwerte werden verworfen.
+- Komfort-Unterdeckung über `max_comfort_shortfall_kwh` (Standard 0,25 kWh) führt zum Abbruch der Planung.
+- Bei Fehlern wird der alte retained MQTT-Befehl aktiv mit einem abgelaufenen/ungültigen Plan überschrieben.
+- Der Server sendet einen Alarm auf `heizung/alert`; Home Assistant benachrichtigt den Betreiber.
+- Eine vereinfachte Batterie-Nachbildung wird im Plan ausdrücklich gekennzeichnet.
 
-Die Positivteil-Funktion `max(E - e_low, 0)` wird jetzt mit einer Binärvariable exakt linearisiert. Damit kann der Optimierer den Hochtemperatur-Anteil nicht mehr künstlich manipulieren.
+### 4. Eingabe- und Sensorvalidierung
+- Zeitreihenlängen, NaN/Inf, negative Prognosewerte, COP-Werte, Energiegrenzen, WP-Leistungsgrenzen, Speicherverluste, Batterieparameter und Holzparameter werden vor dem Solver geprüft.
+- Der Server lehnt unvollständige oder unplausible Puffer-/WW-Fühlerwerte ab.
+- Außentemperatur, Verdichterstatus, Ventilposition und Zeitstempel müssen valide sein.
+- Der Server erstellt keinen neuen Plan aus einem älteren als 180 Sekunden oder deutlich in der Zukunft liegenden HA-Zustand.
+- Ein fehlender Batterie-SoC verhindert eine PV-/Batterie-Optimierung, wenn eine Batterie konfiguriert ist.
+- Puffer-Schichttemperaturen und Volumina werden ebenfalls validiert.
 
-## Weitere Audit-Feststellungen – noch offen
+### 5. Home-Assistant-Schutzschicht
+- Ein neuer Sensor-Gesundheitsstatus überwacht die neun Puffertemperaturen, WW-Temperaturen, Außentemperatur, Ventilzustand und Verdichterstatus.
+- Bei ungültigen Messwerten werden WP-Freigabe und Heizstab ausgeschaltet; es wird eine Meldung ausgelöst.
+- Ein ungültiger Sensorstatus sperrt auch den KI-Fahrplan.
+- HA prüft zusätzlich Schema-Version, Ablaufzeit und erforderliche Planattribute, bevor ein MQTT-Befehl ausgeführt wird.
 
-### Hoch – Sicherheits- und Anlagenvalidierung
-- Die KI darf keine Schutzfunktion ersetzen. Frostschutz, Übertemperatur, Druck-/Durchfluss-/Verdichter-Schutz, Heizstab-Begrenzung und sichere Rückfallebene müssen unabhängig in der Anlagenregelung bleiben.
-- MQTT-Nachrichten sollten neben `valid_until` auch Schema-/Versionsprüfung, Plausibilitätsgrenzen und eine eindeutige Anlagen-/Quellenkennung erhalten. Veraltete oder fehlerhafte Zustände dürfen nicht zu Stellbefehlen führen.
-- Fehlende/unplausible Fühlerwerte müssen als eigener Fehlerzustand behandelt werden. Ein pauschaler Zahlen-Fallback wie `float(0)` kann einen Sensorfehler als reale Temperatur von 0 °C tarnen.
-- Vor aktiver Regelung sind alle HA-Entitäten, Stellbefehle und Modbus-Register anhand der konkreten Wärmepumpen-Dokumentation und der realen Hydraulik zu verifizieren.
+### 6. Zeit und Sommer-/Winterzeit
+- Eine konfigurierbare IANA-Zeitzone (`timezone: Europe/Berlin`) wird im Beispiel ergänzt.
+- Zeitstempel werden in diese Zeitzone überführt.
+- Planungsschritte, Tarifserien, PV-Interpolation, Sperrzeiten und aktuelle Schritte verwenden verstrichene Zeit statt einfacher lokaler Wandzeit.
+- Holz-Zeitfenster werden pro Schritt mit dem tatsächlichen lokalen Datum/Uhrzeit berechnet.
+- Tests decken die übersprungene und die doppelte Stunde der DST-Umstellung ab.
 
-### Hoch – Solverstatus und Komfortverletzung
-- `milp` liefert auch bei Zeitlimit unter Umständen eine zulässige Zwischenlösung. Der Code akzeptiert grundsätzlich jedes `res.x != None`; es fehlt eine explizite Policy für `res.success`, Status, MIP-Gap und maximale Komfortverletzung.
-- `comfort_shortfall_kwh` wird berechnet, aber die Service-/HA-Schicht muss diesen Wert sichtbar alarmieren und darf einen Plan mit erheblicher Unterdeckung nicht unkritisch ausführen.
-- Empfehlung: Plan nur veröffentlichen, wenn Lösung zulässig, Status akzeptiert, Variablen endlich/plausibel und Komfortverletzung unter konfigurierter Grenze. Sonst Fallback beibehalten und Alarm publizieren.
+### 7. Holzabbrand und Zapferkennung
+- Ein neuer Holzabbrand darf nicht mehr gestartet werden, wenn seine modellierte Dauer nicht vollständig in den Planungshorizont passt.
+- Die Zapferkennung wird nach einer Telemetrielücke von mehr als zehn Minuten oder bei rückwärts laufenden Zeitstempeln zurückgesetzt. So wird eine Messlücke nicht als große Warmwasserzapfung fehlinterpretiert.
 
-### Hoch – Holzmodell
-- Ein bereits laufender Holzabbrand wird nur als Sperre für einen neuen Start modelliert. Die noch zu erwartende Restwärme eines laufenden Abbrands fehlt im Anfangszustand.
-- Ein Abbrand nahe dem Horizontende wird energetisch abgeschnitten, obwohl der volle Brennstoff-/Komfortpreis angesetzt wird. Besser: Abbrand vollständig über den Horizont hinaus modellieren oder Startzeitpunkte sperren, die nicht vollständig im Horizont liegen.
-- Abbranddauer und Wärmeleistung sind stark vereinfacht; Messdaten zu realer Kesselleistung, Pufferladung und Ausbrand sollten das Modell kalibrieren.
+### 8. Physikalische Modell- und Tarifvalidierung
+- RC-Modell-Fits prüfen Zeitreihenlängen, endliche Messwerte, Schrittweite und Mindest-Anregung.
+- COP-Eingaben werden validiert.
+- Tarifpreise und Zeitfenster werden geprüft; die Tarifreihe behandelt DST mit real verstrichener Zeit.
 
-### Mittel – Eingabevalidierung und Zeit
-- Vor dem Solver sollten alle Zeitreihen exakt auf Länge N, endlich und mit physikalisch sinnvollen Wertebereichen geprüft werden (COP > 1, Leistung/Preise/SOC nicht negativ, Wirkungsgrade 0..1, positive Schrittweite).
-- `horizon_h / step_h` muss ganzzahlig sein. Sonst wird stillschweigend abgeschnitten.
-- Zeitstempel müssen einheitliche Zeitzonen haben. Lokale Sommer-/Winterzeit, doppelte bzw. fehlende Stunden und naive Zeitstempel sollten explizit getestet werden.
-- `start_hour` für das Holzfenster berücksichtigt keine Datums-/DST-Semantik; das ist für Tagesgrenzen und Zeitumstellungen relevant.
+## Noch offen – bewusst nicht ohne Anlagendaten umgesetzt
 
-### Mittel – Physikalische Modellgüte
-- Das 1R1C-Modell nutzt eine einfache Vorwärtsdifferenz und NNLS. Es fehlen robuste Filterung von Ausreißern, Mindestdatenqualität, Parametergrenzen/Plausibilitätsprüfung und Validierung auf einem getrennten Zeitraum.
-- Das Haus-UA-Modell und COP-Carnot-Schätzer sind Startmodelle, keine belastbaren Anlagenkennfelder. COP muss gegen gemessene elektrische und thermische Energie über Außen-/Vorlauf-Temperatur kalibriert werden.
-- Das Puffermodell aggregiert die Speicherenergie. Schichtung, reale Fühlerpositionen, Durchmischung und hydraulische Reihenfolge sollten durch Messversuche verifiziert werden.
+### Hoch – Restwärme des laufenden Holzabbrands
+Das aktuelle HA-Paket meldet nur, ob der Fröling-Ofen brennt. Es meldet keine belastbare Restwärme oder verbleibende Abbranddauer. Eine feste Restwärme zu erfinden wäre gefährlich und könnte die Wärmepumpe zu lange sperren oder den Puffer überladen. Dafür braucht es einen realen Messwert oder ein kalibriertes Abbrandmodell aus Kessel-/Pufferdaten.
 
-### Mittel – Batterie/PV
-- Die Batterie-Eigenregelung wird nur für einen begrenzten Zeitraum exakt nachgebildet; danach ist die Optimierung eine Näherung. Die vereinfachte Ersatzrechnung kann optimistischer sein als die reale Victron-Regelung.
-- Die Zuordnung von Netzstrom zu Heizstrom in `pv_used_kwh` ist ausdrücklich vereinfacht und sollte nicht als geeichte Messgröße verwendet werden.
-- PV-/Hauslast-Prognosefehler und Batterie-Leistungsgrenzen müssen in Sensitivitätstests berücksichtigt werden.
+### Hoch – unabhängige Hardware-Schutzfunktionen
+Die Software ist keine Sicherheitssteuerung. Übertemperatur-, Druck-, Durchfluss-, Frost-, Verdichter- und Heizstab-Schutz müssen in der Wärmepumpe bzw. unabhängiger Hardware erhalten bleiben. Das YAML-Paket ersetzt keine Thermostate, Sicherheitsventile oder Hersteller-Schutzketten.
 
-### Mittel – Warmwasser/Lernen
-- Die Zapferkennung leitet Energie aus zwei Temperaturfühlern ab; das ist nur eine Näherung und kann bei Schichtverschiebung/Ladebetrieb Zapfungen falsch bewerten.
-- Legionellen-Hub ist eine Planungsannahme, kein hygienischer Nachweis. Die tatsächliche Temperatur am maßgeblichen Speicherpunkt und die geltenden Anforderungen müssen unabhängig überwacht und dokumentiert werden.
-- Lernprofile sollten nur aus plausiblen, vollständig erfassten Messzyklen aktualisiert werden; Sensor-Ausfälle und manuelle Eingriffe müssen Trainingsdaten markieren.
+### Hoch – Ventil- und Verdichterzeiten
+Der Code erzwingt einen ausgeschalteten Verdichter während des Ventilwechsels und berücksichtigt die konfigurierte Mindestlaufzeit. Die genaue mechanische Ventil-Laufzeit, Mindeststillstandszeit und herstellerseitige Umschaltsequenz sind nicht bekannt. Diese Zeiten dürfen erst nach Abgleich mit der Newntide-Dokumentation festgelegt werden.
 
-## Verifikation / Grenzen dieses Audits
-- Der Code wurde statisch anhand des oben genannten Commits gelesen.
-- Die Änderungen wurden in einem separaten Branch vorgenommen.
-- Die Tests wurden hier nicht ausgeführt; es wurde weder eine echte Wärmepumpe noch die Home-Assistant-/MQTT-Anlage angesprochen.
-- Das Audit ist keine elektrische, hydraulische, hygienische oder sicherheitstechnische Anlagenabnahme.
+### Mittel – Batterie/PV-Modell
+Die Victron-Eigenregelung wird nur näherungsweise abgebildet. Lade-/Entladeleistung, Netzbezug, SoC-Grenzen und Wirkungsgrade müssen mit realen Messwerten validiert werden. `pv_used_kwh` bleibt eine vereinfachte Zuordnung, keine geeichte Messgröße.
+
+### Mittel – Gebäude- und COP-Modell
+Die RC-/UA- und Carnot-COP-Modelle sind Startmodelle. Es fehlen echte Kalibrierung, unabhängiger Validierungszeitraum, robuste Ausreißerbehandlung und ein gemessenes Wärmepumpenkennfeld. Die neuen Eingabeprüfungen verhindern schlechte Daten, ersetzen aber keine Modellvalidierung.
+
+### Mittel – Speicherhydraulik und Schichtung
+Das Puffermodell ist weiterhin eine aggregierte Schichtnäherung. Reihenfolge, Durchmischung, Fühlerpositionen und reale Wärmeübertragung müssen über Messversuche verifiziert werden.
+
+### Mittel – Warmwasser und Hygiene
+Die Zapferkennung aus zwei Fühlern bleibt eine Näherung. Der geplante Legionellenhub ist kein hygienischer Nachweis. Die maßgebliche Temperatur muss am geeigneten Speicherpunkt unabhängig gemessen und die Hygieneanforderung separat erfüllt werden.
+
+### Mittel – Lernprofile
+Lernprofile sollten zusätzlich über längere Zeiträume auf Ausreißer, manuelle Eingriffe und Sensorqualität geprüft werden. Die hier umgesetzte Zapferkennungs-Resetlogik reduziert einen Fehlerfall, ist aber keine vollständige Datenqualitäts-Pipeline.
+
+## Tests und Inbetriebnahme
+
+Neue Regressionstests decken ab:
+- exklusive Wärmeabnahme und Ventilwechsel nur bei ausgeschaltetem Verdichter,
+- Solver-Eingabevalidierung,
+- vollständige Holzabbranddauer innerhalb des Horizonts,
+- ungültige Sensorwerte und Ventilzustände,
+- Sommer-/Winterzeit einschließlich doppelter Stunde,
+- RC-, Puffer-, Tarif- und Zapferkennungsvalidierung.
+
+**Wichtig:** Die Tests wurden in dieser Umgebung nicht ausgeführt. Es gab keinen Zugriff auf eine laufende Home-Assistant-Instanz, MQTT, die Newntide-Wärmepumpen, den Fröling-Kessel oder die reale Hydraulik. Vor dem Merge müssen `pytest`, YAML-Konfigurationsprüfung und ein Schattenbetrieb mit echten Messdaten erfolgreich sein.
+
+Dieser Bericht ist keine elektrische, hydraulische, hygienische oder sicherheitstechnische Anlagenabnahme.
