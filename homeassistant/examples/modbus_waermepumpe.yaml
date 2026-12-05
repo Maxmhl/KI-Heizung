@@ -13,6 +13,8 @@
 #     höchstens alle 15 min schreiben (siehe Automation unten).
 #   * Das Bedienteil/Tablet bleibt Master am Bus. Adapter an A2/B2 des Reglers;
 #     falls Schreiben ignoriert wird, ist A2/B2 evtl. ein eigenes Bussegment.
+#   * Warmwasser: Die WP lädt den 800-l-Speicher selbst über ihr Umschaltventil und ihren
+#     eigenen Speicherfühler. Die KI gibt nur frei (Coil 1028/1029) und setzt das Soll (HR 6403).
 #   * Die Befehle (Coils) wirken auf die ganze Kaskade (Master verteilt auf Modul 1#).
 #     Messwerte gibt es je Modul: Modul 1# = Modul 0# + 256.
 # =============================================================================
@@ -149,6 +151,20 @@ modbus:
         unit_of_measurement: "°C"
         device_class: temperature
         scan_interval: 60
+      - name: "WP Warmwasser-Soll (HR 6403)"
+        unique_id: newntide_dhw_setpoint
+        slave: 1
+        address: 6403
+        input_type: holding
+        unit_of_measurement: "°C"
+        device_class: temperature
+        scan_interval: 60
+      - name: "WP Laufmerker (912)"       # B0 Zone A, B1 Zone B, B2 Warmwasser aktiv
+        unique_id: newntide_run_flag_0
+        slave: 1
+        address: 912
+        input_type: input
+        scan_interval: 15
       - name: "WP Heizkurve (HR 6426)"    # muss 0 sein, damit 6402 gilt
         unique_id: newntide_heating_curve
         slave: 1
@@ -203,7 +219,42 @@ template:
               slave: 1
               address: 6402
               value: "{{ value | round(0) | int }}"
+      - name: "WP Warmwasser Soll"          # -> number.wp_ww_soll
+        unique_id: wp_ww_soll
+        min: 40
+        max: 60
+        step: 1
+        unit_of_measurement: "°C"
+        state: "{{ states('sensor.wp_warmwasser_soll_hr_6403') | float(52) }}"
+        set_value:
+          - condition: template            # EEPROM schonen: nur bei >= 1 K Änderung
+            value_template: >
+              {{ (value | round(0) - states('sensor.wp_warmwasser_soll_hr_6403') | float(0)) | abs >= 1 }}
+          - action: modbus.write_register
+            data:
+              hub: newntide
+              slave: 1
+              address: 6403
+              value: "{{ value | round(0) | int }}"
   - switch:
+      - name: "WP Warmwasser"               # -> switch.wp_warmwasser
+        unique_id: wp_warmwasser
+        # Warmwasser-Funktion (Umschaltventil zum 800-l-Speicher): Coil 1028 = Ein, 1029 = Aus
+        state: "{{ (states('sensor.wp_laufmerker_912') | int(0) // 4) % 2 == 1 }}"
+        turn_on:
+          - action: modbus.write_coil
+            data:
+              hub: newntide
+              slave: 1
+              address: 1028
+              state: true
+        turn_off:
+          - action: modbus.write_coil
+            data:
+              hub: newntide
+              slave: 1
+              address: 1029
+              state: true
       - name: "WP Freigabe"                 # -> switch.wp_freigabe
         unique_id: wp_freigabe
         # Ein/Aus sind zwei getrennte Impuls-Coils (FC05, 0xFF00): 0 = Ein, 1 = Aus.

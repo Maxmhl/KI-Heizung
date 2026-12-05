@@ -36,7 +36,7 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
         return None
     dhw = None
     if cfg["planner"].get("dhw_mode", "speicher") in ("speicher", "brauchwasser") and msg.get("ww"):
-        dhw = build_stack([msg["ww"]], cfg.get("dhw", {}).get("volume_l", 300), "series")
+        dhw = build_stack([msg["ww"]], cfg.get("dhw", {}).get("volume_l", 800), "series")
     now = datetime.fromisoformat(msg["time"])
     step_min = cfg["optimizer"].get("step_h", 0.25) * 60
     return PlantSnapshot(
@@ -86,7 +86,7 @@ class Service:
         self.dhw_events: list[tuple[datetime, float]] = []
         dd = cfg.get("draw_detector", {})
         self.draw_detector = BufferDrawDetector(
-            volume_l=cfg.get("dhw", {}).get("volume_l", 300),
+            volume_l=cfg.get("dhw", {}).get("volume_l", 800),
             drop_k_per_min=dd.get("drop_k_per_min", 0.4),
             quiet=timedelta(minutes=dd.get("quiet_min", 4)),
             min_duration=timedelta(minutes=dd.get("min_duration_min", 3)),

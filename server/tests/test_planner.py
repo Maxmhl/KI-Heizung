@@ -58,3 +58,12 @@ def test_legionella_with_2kw_rod_in_300l_tank():
     rod = [s for s in full["steps"] if s["heater_rod"]]
     # 300 l x 8 K = 2,8 kWh -> mind. 6 Viertelstunden mit 2 kW
     assert len(rod) >= 6 and all(s["dhw_target"] == 60 for s in rod)
+
+
+def test_legionella_lift_800l_fits_one_cheap_window():
+    snap = _snap(last_legionella=None, dhw=build_stack([[52, 45]], 800))
+    full, _ = _run(snap, rod_kw=2.0, rod_target="dhw")
+    rod = [s for s in full["steps"] if s["heater_rod"]]
+    # 800 l x 8 K = 7,4 kWh -> 15 Viertelstunden (3,75 h) mit 2 kW, alle im 18-ct-Fenster
+    assert len(rod) >= 15
+    assert all(s["price_ct"] == 22 for s in rod)

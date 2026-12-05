@@ -150,6 +150,7 @@ def plan(
                     1,
                 ),
                 "dhw_target": pcfg.legionella_temp if t in legionella_steps else pcfg.dhw_t_wp_max,
+                "dhw_wp_target": pcfg.dhw_t_wp_max,  # WW-Soll der WP (HR 6403), Rest macht der Heizstab
                 "heater_rod": bool(res.rod_on[t]),
                 "price_ct": prices[t],
                 # Test-Zyklus fürs Lernen der Gebäudeträgheit (nur wenn in HA eingeschaltet)

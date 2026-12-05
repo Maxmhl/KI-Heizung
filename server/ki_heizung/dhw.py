@@ -36,7 +36,7 @@ class DrawEvent:
 
 @dataclass
 class BufferDrawDetector:
-    volume_l: float = 300.0
+    volume_l: float = 800.0
     drop_k_per_min: float = 0.4
     quiet: timedelta = timedelta(minutes=4)
     min_duration: timedelta = timedelta(minutes=3)

@@ -22,7 +22,7 @@ buffer:
   topology: series          # Puffer in Reihe (P1 oben = heißester Punkt)
 
 dhw:
-  volume_l: 300             # OFFEN: Größe des Warmwasserspeichers (Trinkwasser)
+  volume_l: 800             # Warmwasserspeicher (Trinkwasser), Laden über Umschaltventil der WP
 
 # Duscherkennung am Warmwasserspeicher (Fühler oben/unten, kein Durchfluss)
 draw_detector:
