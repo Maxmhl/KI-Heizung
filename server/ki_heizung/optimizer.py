@@ -90,6 +90,7 @@ class OptimizerInput:
     wp_on_now: bool = False
     dhw_mode_now: bool = False  # True=WW-Ventil, False=Puffer
     wp_run_steps_now: int = 0  # wie lange die WP schon läuft (Schritte)
+    wp_off_steps_now: int = 0  # wie lange der Verdichter bereits aus ist (Schritte)
     wp_locked_steps: int = 0  # HA-Sperre (Holz, Takt, Störung) für die ersten n Schritte
     wood_burning: bool = False  # S9 brennt gerade: kein weiterer Abbrand
     wood_allowed: list[bool] | None = None  # lokale Zeitfenster je Schritt, DST-sicher aus Planner
@@ -260,7 +261,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         add(a, -np.inf, 1)
         # Zusätzlich muss der Verdichter bereits im vorherigen Schritt aus gewesen
         # sein. So liegt zwischen Abschalten und Ventilbewegung ein voller Schritt.
-        if t == 0 and inp.wp_on_now:
+        if t == 0 and (inp.wp_on_now or inp.wp_off_steps_now < 1):
             a = row(); a[chg] = 1
             add(a, 0, 0)
         elif t > 0:
@@ -563,7 +564,7 @@ def _validate_problem(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: f
     if (not all(math.isfinite(v) for v in (cfg.wp_min_kw, cfg.wp_max_kw))
             or cfg.wp_min_kw < 0 or cfg.wp_max_kw <= 0 or cfg.wp_min_kw > cfg.wp_max_kw):
         raise ValueError("Ungültige WP-Leistungsgrenzen")
-    if cfg.wp_min_run_steps < 0 or inp.wp_run_steps_now < 0 or inp.wp_locked_steps < 0:
+    if cfg.wp_min_run_steps < 0 or inp.wp_run_steps_now < 0 or inp.wp_off_steps_now < 0 or inp.wp_locked_steps < 0:
         raise ValueError("WP-Lauf- und Sperrzeiten dürfen nicht negativ sein")
     if (not math.isfinite(cfg.wood_lead_h) or not math.isfinite(cfg.battery_ems_h)
             or cfg.wood_lead_h < 0 or cfg.battery_ems_h < 0):
