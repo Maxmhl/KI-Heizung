@@ -197,16 +197,30 @@ def plan(
             k = max(2, math.ceil(lift_kwh / (0.5 * ocfg.wp_max_kw * ocfg.step_h)))
             cop60 = [cop_estimate(to, pcfg.legionella_temp + 3) for to in t_out]
             score = [(ocfg.energy_weight + ocfg.cost_weight * p) / c for p, c in zip(prices, cop60)]
-            legionella_steps = _cheapest_block(score[:day], k)
-            end = legionella_steps[-1] + 1
-            for t in legionella_steps:
-                inp.cop_dhw[t] = cop60[t]
-            # Obergrenze: während des Hubs 60 °C, danach nur so hoch, wie der Speicher
-            # durch Verluste von selbst abkühlt (kein erneutes Nachladen über 52 °C)
-            keep = 1 - ocfg.dhw_loss_per_h * ocfg.step_h
-            for t in range(legionella_steps[0] + 1, N + 1):
-                inp.w_cap_at[t] = max(inp.w_cap, w60 * keep ** max(0, t - end))
-            inp.w_required_at = {end: w60 * 0.98}
+            lock_steps = _steps_until(start, snap.wp_locked_until, dt, N)
+            if snap.wp_mode == "warmwasser":
+                first_charge = lock_steps
+            elif snap.wp_on and lock_steps == 0:
+                first_charge = max(2, max(0, ocfg.wp_min_run_steps - snap.wp_run_steps) + 2)
+            elif lock_steps > 0:
+                first_charge = lock_steps + 2
+            else:
+                first_charge = 1 if snap.wp_off_steps >= 1 else 2
+            available = score[first_charge:min(day, N)]
+            if len(available) >= k:
+                legionella_steps = [
+                    first_charge + i for i in _cheapest_block(available, k)
+                ]
+            if legionella_steps:
+                end = legionella_steps[-1] + 1
+                for t in legionella_steps:
+                    inp.cop_dhw[t] = cop60[t]
+                # Obergrenze: während des Hubs 60 °C, danach nur so hoch, wie der Speicher
+                # durch Verluste von selbst abkühlt (kein erneutes Nachladen über 52 °C)
+                keep = 1 - ocfg.dhw_loss_per_h * ocfg.step_h
+                for t in range(legionella_steps[0] + 1, N + 1):
+                    inp.w_cap_at[t] = max(inp.w_cap, w60 * keep ** max(0, t - end))
+                inp.w_required_at = {end: w60 * 0.98}
         elif pcfg.dhw_mode == "speicher" and due and ocfg.rod_kw > 0 and ocfg.rod_target == "dhw":
             # Reserve: Hub mit dem Heizstab in der günstigsten Zeit
             k = max(1, math.ceil(lift_kwh / (ocfg.rod_kw * ocfg.step_h)))
