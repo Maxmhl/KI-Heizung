@@ -30,19 +30,46 @@ _LOGGER = logging.getLogger("ki_heizung")
 
 def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapshot | None:
     """Wertet die ``heizung/state``-Nachricht aus dem HA-Paket aus."""
+    try:
+        now = datetime.fromisoformat(msg["time"])
+    except (KeyError, TypeError, ValueError):
+        _LOGGER.error("Zustand ohne gültigen Zeitstempel – kein Plan")
+        return None
+    if now.tzinfo is None or now.utcoffset() is None:
+        _LOGGER.error("Zustandszeitstempel ohne Zeitzone – kein Plan")
+        return None
+    outdoor = _num(msg.get("outdoor"))
+    if outdoor is None or not -60 <= outdoor <= 60:
+        _LOGGER.error("Außentemperatur fehlt oder ist unplausibel – kein Plan")
+        return None
+    raw_buffers = msg.get("puffer")
+    if not isinstance(raw_buffers, list) or len(raw_buffers) != 3 or any(
+        not isinstance(tank, list) or len(tank) != 3 or
+        any(_num(value) is None or not -10 <= _num(value) <= 110 for value in tank)
+        for tank in raw_buffers
+    ):
+        _LOGGER.error("Pufferfühler unvollständig/unplausibel – kein Plan")
+        return None
+    planner_cfg = cfg.get("planner", {})
+    if planner_cfg.get("dhw_mode", "speicher") in ("speicher", "brauchwasser"):
+        raw_dhw = msg.get("ww")
+        if not isinstance(raw_dhw, list) or len(raw_dhw) < 2 or any(
+            _num(value) is None or not -10 <= _num(value) <= 110 for value in raw_dhw
+        ):
+            _LOGGER.error("Warmwasserfühler unvollständig/unplausibel – kein Plan")
+            return None
     bcfg = cfg["buffer"]
-    buf = build_stack(msg.get("puffer") or [], bcfg.get("volume_per_tank_l", 1000), bcfg.get("topology", "series"))
+    buf = build_stack(raw_buffers, bcfg.get("volume_per_tank_l", 1000), bcfg.get("topology", "series"))
     if buf is None:
         _LOGGER.warning("Pufferfühler fehlen, kein Plan")
         return None
     dhw = None
     if cfg["planner"].get("dhw_mode", "speicher") in ("speicher", "brauchwasser") and msg.get("ww"):
         dhw = build_stack([msg["ww"]], cfg.get("dhw", {}).get("volume_l", 800), "series")
-    now = datetime.fromisoformat(msg["time"])
     step_min = cfg["optimizer"].get("step_h", 0.25) * 60
     return PlantSnapshot(
         now=now,
-        t_out=float(msg.get("outdoor") if msg.get("outdoor") is not None else 5.0),
+        t_out=outdoor,
         buffer=buf,
         dhw=dhw,
         wp_on=bool(msg.get("wp_laeuft")),
@@ -199,6 +226,10 @@ class Service:
             return
         snap = snapshot_from_state(self.state, self.cfg)
         if snap is None:
+            return
+        age = (datetime.now().astimezone() - snap.now).total_seconds()
+        if age > 180 or age < -30:
+            _LOGGER.error("HA-Zustand ist veraltet oder liegt in der Zukunft (Alter %.0f s) – kein neuer Plan", age)
             return
         await self._refresh_weather(snap.now)
         await self._refresh_pv(snap.now)
