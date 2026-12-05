@@ -292,7 +292,7 @@ def current_step(full_plan: dict[str, Any], now: datetime) -> dict[str, Any] | N
         raise ValueError("current_step benötigt einen zeitzonenbewussten Zeitpunkt")
     for s in full_plan["steps"]:
         st = datetime.fromisoformat(s["start"])
-        if st <= now < _plus_elapsed(st, step_len):
+        if st.timestamp() <= now.timestamp() < _plus_elapsed(st, step_len).timestamp():
             out = dict(s)
             out["valid_until"] = _plus_elapsed(st, step_len + GRACE).isoformat()
             out["model_version"] = full_plan["model_version"]
@@ -311,7 +311,11 @@ def _heating_curve(t_out: float, pcfg: PlannerConfig) -> float:
 
 def _floor(t: datetime, step: timedelta) -> datetime:
     secs = int(step.total_seconds())
-    return t - timedelta(seconds=(t.minute * 60 + t.second) % secs, microseconds=t.microsecond)
+    if secs <= 0 or t.tzinfo is None or t.utcoffset() is None:
+        raise ValueError("Floor benötigt eine positive Schrittweite und zeitzonenbewusste Zeit")
+    utc = t.astimezone(timezone.utc)
+    stamp = math.floor(utc.timestamp() / secs) * secs
+    return datetime.fromtimestamp(stamp, timezone.utc).astimezone(t.tzinfo)
 
 
 def _steps_until(start: datetime, until: datetime | None, dt: timedelta, n: int) -> int:
