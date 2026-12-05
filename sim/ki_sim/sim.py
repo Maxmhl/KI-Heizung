@@ -27,8 +27,9 @@ EVENT_TYPES = ("dusche", "holz_anheizen", "sensorfehler", "server_aus", "aussent
 
 class Simulation:
     def __init__(self, scenario: Scenario, controller: str | None = None, seed: int | None = None,
-                 with_server: bool = True, ha_logic: bool = True) -> None:
+                 with_server: bool = True, ha_logic: bool = True, scenario_id: str | None = None) -> None:
         self.scenario = scenario
+        self.scenario_id = scenario_id or scenario.name
         self.controller = controller or scenario.steuerung
         if self.controller not in ("ki", "fallback"):
             raise ValueError("controller muss 'ki' oder 'fallback' sein")
@@ -337,7 +338,7 @@ class Simulation:
         return {
             "sim_time": p.now.astimezone(self.tz).isoformat(),
             "start": self.start.isoformat(), "end": self.end.isoformat(),
-            "scenario": self.scenario.name, "controller": self.controller,
+            "scenario": self.scenario.name, "scenario_id": self.scenario_id, "controller": self.controller,
             "outdoor": round(r.t_out, 2), "solar_wm2": round(r.ghi, 1),
             "buffer": [[round(v, 2) for v in tank] for tank in p.buffer_sensors()],
             "buffer_temps_nodes": [round(float(v), 2) for v in p.buffer.temps],

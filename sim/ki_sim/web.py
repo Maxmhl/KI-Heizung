@@ -64,7 +64,7 @@ class SimRunner:
                  factory: Any = None) -> None:
         self.lock = threading.RLock()
         self.scenario_name = scenario or "winterwoche"
-        self.factory = factory or (lambda name, ctl: Simulation(load_scenario(name), ctl))
+        self.factory = factory or (lambda name, ctl: Simulation(load_scenario(name), ctl, scenario_id=name))
         self.sim = self.factory(self.scenario_name, controller)
         self.live = factory is not None  # Live-Betrieb: Echtzeit, kein Szenario-/Tempowechsel
         self.running = False

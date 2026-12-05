@@ -90,5 +90,11 @@ sind Hinweise, was an der echten Anlage zu prüfen und im Server zu verbessern i
 7. **Heizstab-Schutz prüft den Puffer**, der Stab sitzt aber im WW-Speicher (schützt nur über das
    Stab-Thermostat). **Notkühlung** setzt alle Thermostate auf 26 °C und nichts setzt sie zurück.
 
-Trotzdem spart die KI in den bisherigen Winterläufen 2 bis 7 % Stromkosten bei gleichem Komfort.
+8. **Sommer mit KI: Legionellen-Hub fehlt, Puffer wird mit PV auf 55 °C geladen.** Der Hub war
+   fällig, wurde in 4 Tagen aber nie erreicht (Folge von Befund 2). Dafür lädt die KI 47 kWh
+   PV-Strom in den Puffer, den im Sommer niemand braucht (PV zählt nur mit 8 ct).
+
+Ergebnisse (Stromrechnung KI gegen Fallback): Schnelltest −6,6 %, Störungen −1,7 %, Kältewelle
+−7,1 % bei gleichem Komfort; Sommer +1,97 € (mehr Eigenverbrauch, weniger Einspeisung), dafür keine
+kalten Duschen.
 Die Vergleichstabellen stehen nach jedem Lauf in `runs/<lauf>/vergleich.md`.
