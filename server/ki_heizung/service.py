@@ -153,10 +153,18 @@ class Service:
         self.house = HouseHeatModel(**cfg.get("house", {}))
         self.data_dir = Path(cfg.get("data_dir", "data"))
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.dhw_profile = DhwProfile.load(self.data_dir / "dhw_profile.json")
-        self.base_load = BaseLoadProfile.load(
-            self.data_dir / "base_load.json", cfg.get("planner", {}).get("base_load_kw", 0.6)
-        )
+        try:
+            self.dhw_profile = DhwProfile.load(self.data_dir / "dhw_profile.json")
+        except (ValueError, TypeError, KeyError):
+            _LOGGER.exception("Warmwasser-Lernprofil ungültig – starte mit neutralem Profil")
+            self.dhw_profile = DhwProfile()
+        try:
+            self.base_load = BaseLoadProfile.load(
+                self.data_dir / "base_load.json", cfg.get("planner", {}).get("base_load_kw", 0.6)
+            )
+        except (ValueError, TypeError, KeyError):
+            _LOGGER.exception("Hauslast-Lernprofil ungültig – starte mit Grundlast-Standardwert")
+            self.base_load = BaseLoadProfile(default_kw=cfg.get("planner", {}).get("base_load_kw", 0.6))
         self.ha = cfg.get("homeassistant") or {}
         self.pv_forecast: list = []
         self.pv_at: datetime | None = None
