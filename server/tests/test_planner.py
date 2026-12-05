@@ -88,3 +88,11 @@ def test_planner_rejects_non_integral_horizon():
     import pytest
     with pytest.raises(ValueError, match="ganzzahliges Vielfaches"):
         _run(_snap(), PlannerConfig(horizon_h=2.1))
+
+
+def test_plan_distinguishes_repeated_local_hour_at_dst_fall_back():
+    berlin = ZoneInfo("Europe/Berlin")
+    snap = _snap(now=datetime(2026, 10, 25, 2, 30, tzinfo=berlin, fold=1))
+    full, _ = _run(snap, PlannerConfig(horizon_h=1), wood_enabled=False)
+    assert full["steps"][0]["start"] == "2026-10-25T02:30:00+01:00"
+    assert full["steps"][1]["start"] == "2026-10-25T02:45:00+01:00"
