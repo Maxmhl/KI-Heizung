@@ -238,6 +238,9 @@ def plan(
         reasons.append(
             f"PV: {sum(inp.pv_kw) * ocfg.step_h:.0f} kWh erwartet, davon {res.pv_used_kwh:.1f} kWh für Wärme"
         )
+        reasons.append("Hinweis: PV-/Netzstrom-Zuordnung ist eine Näherung, keine geeichte Messung.")
+    if "vereinfacht" in res.status.lower():
+        reasons.append("WARNUNG: Batterieregelung wurde im Optimierer vereinfacht nachgebildet.")
     if res.wood_start is not None:
         when = _plus_elapsed(start, res.wood_start * dt)
         reasons.append(f"Holz-Abbrand geplant ab {when:%H:%M}")
