@@ -520,12 +520,15 @@ automation:
               # Warmwasser: WP-Funktion nur in den geplanten Schritten freigeben
               - variables:
                   plan_ww: >
-                    {{ plan_wp and not gesperrt
-                       and state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode') == 'warmwasser' }}
+                    {{ state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode') == 'warmwasser' }}
               - if:
                   - condition: template
                     value_template: "{{ is_state('switch.wp_warmwasser', 'on') != plan_ww }}"
                 then:
+                  # Das Umschaltventil niemals bei freigegebenem Verdichter bewegen.
+                  - action: switch.turn_off
+                    target:
+                      entity_id: switch.wp_freigabe
                   - action: "switch.turn_{{ 'on' if plan_ww else 'off' }}"
                     target:
                       entity_id: switch.wp_warmwasser
@@ -580,6 +583,9 @@ automation:
               - condition: state
                 entity_id: switch.wp_warmwasser
                 state: "off"
+              - condition: state
+                entity_id: binary_sensor.ki_heizung_sensoren_gueltig
+                state: "on"
             then:
               - action: switch.turn_on
                 target:
