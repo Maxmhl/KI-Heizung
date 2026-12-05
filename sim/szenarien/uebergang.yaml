@@ -1,0 +1,12 @@
+name: Übergangszeit
+beschreibung: März mit viel Sonne, PV-Überschuss mittags; Lohnt sich Laden am Mittag?
+start: 2026-03-16T00:00
+tage: 7
+anlage:
+  wetter:
+    tagesmittel: [6, 8, 10, 9, 5, 7, 11]
+    amplitude: 6
+    bewoelkung: [0.2, 0.1, 0.3, 0.6, 0.9, 0.2, 0.1]
+    seed: 7
+  strom:
+    batterie_start_soc: 0.3

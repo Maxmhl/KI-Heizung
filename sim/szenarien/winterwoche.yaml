@@ -1,0 +1,9 @@
+name: Winterwoche
+beschreibung: Normale Januarwoche, -5 bis +4 °C, wenig Sonne
+start: 2026-01-12T00:00
+tage: 7
+anlage:
+  wetter:
+    tagesmittel: [2, 0, -3, -5, -2, 1, 4]
+    bewoelkung: [0.9, 0.7, 0.3, 0.2, 0.6, 0.9, 0.8]
+    seed: 11

@@ -245,7 +245,7 @@ template:
              and mode in ['puffer', 'warmwasser']
              and is_number(state_attr('sensor.ki_heizung_plan_aktuell', 'wp_flow_setpoint'))
              and is_number(state_attr('sensor.ki_heizung_plan_aktuell', 'dhw_wp_target'))
-             and state_attr('sensor.ki_heizung_plan_aktuell', 'heater_rod') in [true, false] }
+             and state_attr('sensor.ki_heizung_plan_aktuell', 'heater_rod') in [true, false] }}
 
       - name: "KI-Heizung Holz-Sperre"
         unique_id: ki_heizung_holz_sperre

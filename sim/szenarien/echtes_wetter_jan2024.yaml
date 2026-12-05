@@ -1,0 +1,7 @@
+name: Echtes Wetter Januar 2024
+beschreibung: Historisches Wetter am Standort (Open-Meteo-Archiv, braucht Internet beim ersten Lauf)
+start: 2024-01-08T00:00
+tage: 7
+anlage:
+  wetter:
+    typ: openmeteo_archiv
