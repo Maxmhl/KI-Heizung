@@ -112,7 +112,24 @@ def test_valve_change_requires_compressor_off_step():
     res = optimize(inp, OptimizerConfig(wood_enabled=False))
     switches = [t for t in range(N) if res.dhw_mode[t] != (False if t == 0 else res.dhw_mode[t - 1])]
     assert switches
+    assert switches[0] >= 1  # noch kein voller Stillstandsschritt gemeldet
     assert not res.wp_on[switches[0]]
+
+
+def test_already_stopped_compressor_can_switch_valve_immediately():
+    inp = _inp(
+        heat_demand_kw=[0.0] * N,
+        w0=0.0,
+        w_min=8.0,
+        w_cap=20.0,
+        dhw_demand_kw=[0.0] * N,
+        wp_off_steps_now=1,
+        dhw_mode_now=False,
+    )
+    res = optimize(inp, OptimizerConfig(wood_enabled=False))
+    switches = [t for t in range(N) if res.dhw_mode[t] != (False if t == 0 else res.dhw_mode[t - 1])]
+    assert switches and switches[0] == 0
+    assert not res.wp_on[0]
 
 
 def test_valve_does_not_change_during_minimum_compressor_run():
