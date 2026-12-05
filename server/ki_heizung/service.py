@@ -226,7 +226,9 @@ class Service:
             try:
                 await self._plan_once(client)
             except Exception:  # Planungsfehler dürfen den Dienst nicht beenden
-                _LOGGER.exception("Planung fehlgeschlagen, HA bleibt beim Fallback")
+                _LOGGER.exception("Planung fehlgeschlagen – bisherigen Fahrplan sicher invalidieren")
+                self.last_plan = None
+                await self._invalidate_current(client)
             # Zwischen den Neuplanungen jede Minute den aktuellen Schritt nachschieben
             for _ in range(int(step.total_seconds() // 60)):
                 await self._publish_current(client)
@@ -238,10 +240,14 @@ class Service:
             return
         snap = snapshot_from_state(self.state, self.cfg)
         if snap is None:
+            self.last_plan = None
+            await self._invalidate_current(client)
             return
         age = (datetime.now().astimezone() - snap.now).total_seconds()
         if age > 180 or age < -30:
             _LOGGER.error("HA-Zustand ist veraltet oder liegt in der Zukunft (Alter %.0f s) – kein neuer Plan", age)
+            self.last_plan = None
+            await self._invalidate_current(client)
             return
         await self._refresh_weather(snap.now)
         await self._refresh_pv(snap.now)
@@ -284,12 +290,33 @@ class Service:
             self._week = week
 
     async def _publish_current(self, client: aiomqtt.Client) -> None:
-        if not self.last_plan:
-            return
         now = datetime.now().astimezone()
+        if self.state is None:
+            await self._invalidate_current(client)
+            return
+        snap = snapshot_from_state(self.state, self.cfg)
+        age = (now - snap.now).total_seconds() if snap is not None else float("inf")
+        if snap is None or age > 180 or age < -30 or not self.last_plan:
+            await self._invalidate_current(client)
+            return
         step = current_step(self.last_plan, now)
         if step:
             await client.publish(f"{self.prefix}/plan/aktuell", json.dumps(step), qos=1, retain=True)
+
+    async def _invalidate_current(self, client: aiomqtt.Client) -> None:
+        """Overwrite retained commands so HA immediately falls back on invalid input."""
+        now = datetime.now().astimezone()
+        payload = {
+            "version": 2,
+            "valid_until": (now - timedelta(seconds=1)).isoformat(),
+            "wp_enable": False,
+            "wp_mode": "puffer",
+            "heater_rod": False,
+            "reason": "Kein gültiger, aktueller Optimierungsplan",
+        }
+        await client.publish(
+            f"{self.prefix}/plan/aktuell", json.dumps(payload), qos=1, retain=True
+        )
 
     async def _heartbeat(self, client: aiomqtt.Client) -> None:
         while True:
