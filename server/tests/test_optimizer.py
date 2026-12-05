@@ -170,3 +170,11 @@ def test_wood_burn_must_fit_inside_planning_horizon():
         wood_comfort_malus=0.0,
     ))
     assert res.wood_start is None
+
+
+def test_compressor_respects_minimum_off_time():
+    res = optimize(
+        _inp(wp_off_steps_now=0),
+        OptimizerConfig(wood_enabled=False, wp_min_off_steps=2),
+    )
+    assert not res.wp_on[:2].any()
