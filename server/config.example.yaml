@@ -6,6 +6,13 @@ mqtt:
   password: geheim
   prefix: heizung
 
+# Optional: direkter Zugang zu Home Assistant (Langzeit-Token unter Profil -> Sicherheit).
+# Damit holt der Server die PV-Prognose aus dem Energie-Dashboard (Victron VRM, Forecast.Solar ...).
+homeassistant:
+  url: http://192.168.1.10:8123
+  token: ""                 # leer = PV-Prognose nur per MQTT (pv_prognose) aus dem HA-Paket
+  # solar_forecast_entries: [abc123]   # nur diese Einträge summieren (sonst alle)
+
 location:                   # für die Wettervorhersage (Open-Meteo)
   lat: 48.14
   lon: 11.58
@@ -64,11 +71,13 @@ optimizer:
   wood_comfort_malus: 150.0
   wood_hours: [7, 21]
   # PV 24,9 kWp + Hausbatterie 30 kWh (aktiv, sobald HA eine PV-Prognose schickt)
-  feed_in_ct: 8.0           # Einspeisevergütung, TODO: echten Wert eintragen
+  feed_in_ct: 8.0           # Einspeisevergütung
   battery_kwh: 30.0
   battery_min_soc: 0.1
   battery_max_kw: 10.0      # TODO: Lade-/Entladeleistung des Wechselrichters
   battery_eff: 0.95
+  battery_controllable: false # Victron ESS regelt selbst, die KI steuert die Batterie nicht
+  battery_ems_h: 12          # so weit voraus wird die Eigenregelung genau nachgebildet
 
 house:
   ua_kw_per_k: 0.35         # Startwert, wird aus Daten gelernt

@@ -28,12 +28,12 @@
 #   group.ki_heizung_raeume_temp  Gruppe aller Raumtemperatur-Sensoren
 #   group.ki_heizung_lernraeume   Thermostate, die für Lernzyklen genutzt werden dürfen
 #   notify.mobile_app_handy       Benachrichtigungsdienst
-#   sensor.solcast_pv_forecast_prognose_heute / _morgen
-#                                 PV-Prognose (Solcast, Attribut detailedForecast mit
-#                                 period_start + pv_estimate in kW). Andere Quelle: unten in
-#                                 "zustand_senden" die Liste pv_quellen anpassen.
-#   sensor.batterie_soc           Ladestand der Hausbatterie in %
-#   sensor.pv_leistung            aktuelle PV-Leistung in W (für das spätere Lernen)
+#
+# PV, Batterie, Hausverbrauch: KEINE Platzhalter. Die Entity-IDs trägst du in der
+# HA-Oberfläche ein (Einstellungen -> Geräte & Dienste -> Helfer, "KI-Heizung Entity ...").
+# Die PV-Prognose holt der Server direkt aus dem Energie-Dashboard (Victron VRM o. a.),
+# wenn in config.yaml ein HA-Token steht. Nur ohne Token: Solcast-Sensoren mit
+# Attribut detailedForecast in "KI-Heizung Entity PV-Prognose" eintragen (kommagetrennt).
 # =============================================================================
 
 input_boolean:
@@ -101,6 +101,29 @@ input_number:
     step: 0.5
     initial: 4
     unit_of_measurement: "h"
+
+# Entity-IDs, in der Oberfläche änderbar (bleiben über Neustarts erhalten)
+input_text:
+  ki_heizung_entity_hausverbrauch:
+    name: "KI-Heizung Entity Hausverbrauch"     # z. B. Victron AC-Verbrauch (W oder kW)
+    max: 255
+    icon: mdi:home-lightning-bolt
+  ki_heizung_entity_batterie_soc:
+    name: "KI-Heizung Entity Batterie-SoC"      # Victron Batterie-Ladestand in %
+    max: 255
+    icon: mdi:battery
+  ki_heizung_entity_pv_leistung:
+    name: "KI-Heizung Entity PV-Leistung"       # W oder kW
+    max: 255
+    icon: mdi:solar-power
+  ki_heizung_entity_wp_leistung:
+    name: "KI-Heizung Entity WP-Stromaufnahme"  # leer = sensor.wp_verdichterleistung_gesamt
+    max: 255
+    icon: mdi:heat-pump
+  ki_heizung_entity_pv_prognose:
+    name: "KI-Heizung Entity PV-Prognose"       # nur ohne HA-Token am Server (Solcast)
+    max: 255
+    icon: mdi:weather-sunny
 
 input_datetime:
   ki_heizung_legionellen_letzte:
@@ -576,8 +599,17 @@ automation:
             {% for r in expand('group.ki_heizung_raeume_temp') %}
               {% set n.r = n.r + [[r.entity_id, r.state | float(none)]] %}
             {% endfor %}
-            {% set pv_quellen = ['sensor.solcast_pv_forecast_prognose_heute',
-                                 'sensor.solcast_pv_forecast_prognose_morgen'] %}
+            {% macro ent(name, default='') -%}
+              {%- set e = states('input_text.ki_heizung_entity_' ~ name) | trim -%}
+              {{- e if e not in ['', 'unknown', 'unavailable'] else default -}}
+            {%- endmacro %}
+            {% macro watt(e) -%}
+              {%- set v = states(e) | float(none) if e else none -%}
+              {%- if v is none -%}null
+              {%- elif state_attr(e, 'unit_of_measurement') == 'kW' -%}{{ v * 1000 }}
+              {%- else -%}{{ v }}{%- endif -%}
+            {%- endmacro %}
+            {% set pv_quellen = ent('pv_prognose').split(',') | map('trim') | select | list %}
             {% set n.pv = [] %}
             {% for q in pv_quellen %}
               {% for f in state_attr(q, 'detailedForecast') or [] %}
@@ -610,6 +642,8 @@ automation:
               'modus': states('sensor.ki_heizung_modus'),
               'raeume': n.r,
               'pv_prognose': n.pv,
-              'pv_leistung_w': states('sensor.pv_leistung') | float(none),
-              'batterie_soc': states('sensor.batterie_soc') | float(none)
+              'pv_leistung_w': watt(ent('pv_leistung')) | float(none),
+              'hausverbrauch_w': watt(ent('hausverbrauch')) | float(none),
+              'wp_leistung_kw': states(ent('wp_leistung', 'sensor.wp_verdichterleistung_gesamt')) | float(none),
+              'batterie_soc': states(ent('batterie_soc')) | float(none) if ent('batterie_soc') else none
             } | to_json }}

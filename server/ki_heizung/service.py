@@ -17,7 +17,8 @@ import yaml
 
 from .buffer import build_stack
 from .dhw import BufferDrawDetector
-from .learning import DhwProfile, Excitation
+from .ha_api import fetch_solar_forecast
+from .learning import BaseLoadProfile, DhwProfile, Excitation, base_load_from_state
 from .optimizer import OptimizerConfig
 from .planner import PlannerConfig, PlantSnapshot, current_step, plan
 from .rc_model import HouseHeatModel
@@ -103,6 +104,12 @@ class Service:
         self.data_dir = Path(cfg.get("data_dir", "data"))
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.dhw_profile = DhwProfile.load(self.data_dir / "dhw_profile.json")
+        self.base_load = BaseLoadProfile.load(
+            self.data_dir / "base_load.json", cfg.get("planner", {}).get("base_load_kw", 0.6)
+        )
+        self.ha = cfg.get("homeassistant") or {}
+        self.pv_forecast: list = []
+        self.pv_at: datetime | None = None
         self.state: dict[str, Any] | None = None
         self.weather: list = []
         self.weather_at: datetime | None = None
@@ -135,6 +142,27 @@ class Service:
                 self.state = payload
                 self._log_jsonl("state.jsonl", payload)
                 self._detect_draw(payload)
+                self._learn_base_load(payload)
+
+    def _learn_base_load(self, payload: dict[str, Any]) -> None:
+        kw = base_load_from_state(payload, self.ocfg.rod_kw)
+        if kw is None:
+            return
+        self.base_load.update(datetime.fromisoformat(payload["time"]), kw)
+        if sum(self.base_load.samples) % 60 == 0:
+            self.base_load.save(self.data_dir / "base_load.json")
+
+    async def _refresh_pv(self, now: datetime) -> None:
+        """PV-Prognose direkt aus dem HA-Energie-Dashboard (z. B. Victron VRM), stündlich."""
+        if not self.ha.get("token") or (self.pv_at and now - self.pv_at < timedelta(hours=1)):
+            return
+        try:
+            self.pv_forecast = await fetch_solar_forecast(
+                self.ha["url"], self.ha["token"], self.ha.get("solar_forecast_entries")
+            )
+            self.pv_at = now
+        except Exception:
+            _LOGGER.warning("PV-Prognose aus HA nicht abrufbar, nutze letzte", exc_info=True)
 
     def _detect_draw(self, payload: dict[str, Any]) -> None:
         """Duschen/Zapfungen aus der Abkühlung unten im Warmwasserspeicher erkennen."""
@@ -173,6 +201,9 @@ class Service:
         if snap is None:
             return
         await self._refresh_weather(snap.now)
+        await self._refresh_pv(snap.now)
+        if self.pv_forecast and not snap.pv_forecast:
+            snap.pv_forecast = self.pv_forecast
         self._learn_if_new_week(snap.now)
         dt = timedelta(hours=self.ocfg.step_h)
         n = int(self.pcfg.horizon_h / self.ocfg.step_h)
@@ -187,6 +218,7 @@ class Service:
             self.pcfg,
             self.ocfg,
             Excitation(**self.cfg.get("excitation", {})),
+            self.base_load.forecast_kw(snap.now, n, dt),
         )
         self.last_plan = full
         _LOGGER.info("Plan: %s", " | ".join(full["reasons"]))

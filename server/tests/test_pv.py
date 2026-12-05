@@ -67,3 +67,50 @@ def test_pv_series_interpolates():
     out = pv_series(pts, t0, 4, timedelta(minutes=15))
     assert np.allclose(out, [1.25, 3.75, 6.25, 8.75])
     assert pv_series(pts, t0 - timedelta(hours=2), 2, timedelta(minutes=15)) == [0.0, 0.0]
+
+
+def test_self_regulating_battery_discharges_before_grid_import():
+    n = 48
+    pv = [0.0] * 24 + [15.0] * 24
+    res = optimize(_inp(n, pv, soc=20.0, price=18.0), _cfg(battery_controllable=False))
+    imp, soc = res.grid_import, res.battery_soc
+    cap, smin = 30.0, 3.0
+    for t in range(24):
+        if imp[t] > 1e-3:
+            # Netzbezug nur, wenn die Batterie leer ist oder schon mit voller Leistung entlädt
+            dis = (soc[t] - soc[t + 1]) * 0.95 / 0.25
+            assert soc[t + 1] <= smin + 0.06 or dis >= 10.0 - 1e-3
+
+
+def test_controllable_battery_may_hold_charge():
+    n = 48
+    pv = [0.0] * 24 + [15.0] * 24
+    res = optimize(_inp(n, pv, soc=20.0, price=18.0), _cfg(battery_controllable=True))
+    assert res.grid_import is not None
+
+
+def test_parse_solar_forecast_sums_entries_to_kw():
+    from ki_heizung.ha_api import parse_solar_forecast
+
+    res = {
+        "vrm": {"wh_hours": {"2026-06-01T10:00:00+02:00": 8000, "2026-06-01T11:00:00+02:00": 12000}},
+        "fs": {"wh_hours": {"2026-06-01T10:00:00+02:00": 1000}},
+    }
+    pts = parse_solar_forecast(res)
+    assert [kw for _, kw in pts] == [9.0, 12.0]
+    assert pts[0][0].minute == 30
+    assert [kw for _, kw in parse_solar_forecast(res, ["vrm"])] == [8.0, 12.0]
+
+
+def test_base_load_profile_learns_and_falls_back():
+    from ki_heizung.learning import BaseLoadProfile, base_load_from_state
+
+    p = BaseLoadProfile(default_kw=0.6, min_samples=3)
+    t = datetime(2026, 12, 7, 18, 0, tzinfo=timezone.utc)
+    msg = {"hausverbrauch_w": 9500, "wp_leistung_kw": 7.0, "heizstab": False}
+    for k in range(3):
+        p.update(t + timedelta(minutes=k), base_load_from_state(msg))
+    fc = p.forecast_kw(t, 2, timedelta(hours=1))
+    assert abs(fc[0] - 2.5) < 1e-9 and fc[1] == 0.6
+    assert base_load_from_state({"hausverbrauch_w": 2500, "heizstab": True}) == 0.5
+    assert base_load_from_state({}) is None

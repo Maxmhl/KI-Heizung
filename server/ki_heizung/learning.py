@@ -73,3 +73,57 @@ class Excitation:
         if self.noon_start_h <= t.hour < self.noon_end_h:
             return self.noon_boost_k
         return 0.0
+
+
+@dataclass
+class BaseLoadProfile:
+    """Hausverbrauch ohne WP und Heizstab je Wochenstunde (kW), laufend aus Minutenwerten gelernt.
+
+    Bis eine Wochenstunde genug Messungen hat, gilt der Startwert aus der Konfiguration.
+    """
+
+    default_kw: float = 0.6
+    alpha: float = 0.02  # je Minutenwert; nach einer Woche zählt die neue Woche ~70 %
+    min_samples: int = 30
+    kw: list[float] = field(default_factory=lambda: [0.0] * 168)
+    samples: list[int] = field(default_factory=lambda: [0] * 168)
+
+    def update(self, t: datetime, kw: float) -> None:
+        i = DhwProfile.slot(t)
+        if self.samples[i] == 0:
+            self.kw[i] = kw
+        else:
+            a = max(self.alpha, 1.0 / (self.samples[i] + 1))
+            self.kw[i] = (1 - a) * self.kw[i] + a * kw
+        self.samples[i] += 1
+
+    def forecast_kw(self, start: datetime, steps: int, step: timedelta) -> list[float]:
+        out = []
+        for k in range(steps):
+            i = DhwProfile.slot(start + k * step)
+            out.append(self.kw[i] if self.samples[i] >= self.min_samples else self.default_kw)
+        return out
+
+    def save(self, path: Path) -> None:
+        path.write_text(json.dumps({"kw": self.kw, "samples": self.samples}))
+
+    @classmethod
+    def load(cls, path: Path, default_kw: float = 0.6) -> "BaseLoadProfile":
+        if not path.exists():
+            return cls(default_kw=default_kw)
+        d = json.loads(path.read_text())
+        return cls(default_kw=default_kw, kw=d["kw"], samples=d["samples"])
+
+
+def base_load_from_state(msg: dict, rod_kw: float = 2.0) -> float | None:
+    """Hausverbrauch minus WP und Heizstab aus der HA-Zustandsmeldung (kW)."""
+    haus = msg.get("hausverbrauch_w")
+    if haus is None:
+        return None
+    try:
+        kw = float(haus) / 1000.0 - float(msg.get("wp_leistung_kw") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if msg.get("heizstab"):
+        kw -= rod_kw
+    return max(0.0, kw)

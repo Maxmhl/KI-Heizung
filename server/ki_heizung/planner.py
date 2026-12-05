@@ -78,6 +78,7 @@ def plan(
     pcfg: PlannerConfig,
     ocfg: OptimizerConfig,
     excitation: Excitation | None = None,
+    base_load_kw: list[float] | None = None,
 ) -> tuple[dict[str, Any], OptimizerResult]:
     dt = timedelta(hours=ocfg.step_h)
     N = int(pcfg.horizon_h / ocfg.step_h)
@@ -125,7 +126,7 @@ def plan(
     )
     if snap.pv_forecast:
         inp.pv_kw = pv_series(snap.pv_forecast, start, N, dt)
-        inp.base_load_kw = [pcfg.base_load_kw] * N
+        inp.base_load_kw = _fit_len(base_load_kw, N, pcfg.base_load_kw) if base_load_kw else [pcfg.base_load_kw] * N
         inp.battery_soc_kwh = (snap.battery_soc_pct or 0.0) / 100 * ocfg.battery_kwh
 
     legionella_steps: list[int] = []

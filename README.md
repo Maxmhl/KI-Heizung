@@ -34,8 +34,15 @@ HA-Automationen. Ohne gültigen Plan (`now() >= valid_until`) läuft der Fallbac
   WP an/aus und Leistung, Heizstab, Holz-Abbrand, Strafkosten je Kompressorstart,
   Platz im Puffer für Holz, Legionellen-Hub 60 °C per WP (Heizstab nur Reserve) in der
   besten Zeit. Laden auf hohe Temperatur wird mit dem schlechteren COP bewertet.
-  Mit PV-Prognose rechnet er die Strombilanz mit: PV-Überschuss, Hausbatterie (lädt nur aus
-  PV) und Einspeisevergütung als Wert des PV-Stroms.
+  Mit PV-Prognose rechnet er die Strombilanz mit: PV-Überschuss, Hausbatterie und
+  Einspeisevergütung (8 ct) als Wert des PV-Stroms. Die Victron-Batterie wird **nicht**
+  gesteuert; der Optimierer bildet ihre Eigenregelung nach (entlädt bei Bedarf, lädt jeden
+  Überschuss), damit er weiß, wann die WP die Batterie leert.
+* **PV-Prognose:** holt der Server mit einem HA-Token direkt aus dem Energie-Dashboard
+  (`energy/solar_forecast`, z. B. Victron VRM). **Hausverbrauch** ohne WP und Heizstab wird
+  je Wochenstunde gelernt.
+* **Entity-IDs** für Hausverbrauch, Batterie-SoC, PV-Leistung und WP-Strom sind Helfer
+  (`input_text.ki_heizung_entity_*`) und in der HA-Oberfläche einstellbar.
 
 ## MQTT-Topics
 

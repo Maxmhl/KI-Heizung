@@ -29,7 +29,7 @@ Zielfunktion (Energieeffizienz und Kosten gleich wichtig). Alles wird in "Punkte
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import replace, dataclass, field
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
@@ -65,6 +65,10 @@ class OptimizerConfig:
     battery_min_soc: float = 0.1
     battery_max_kw: float = 10.0
     battery_eff: float = 0.95  # je Richtung
+    # False: Batterie regelt sich selbst (Victron ESS, Eigenverbrauch). Der Optimierer bildet
+    # das nach: sie entlädt, sobald Bedarf da ist, und lädt jeden PV-Überschuss.
+    battery_controllable: bool = False
+    battery_ems_h: float = 12.0  # so weit voraus wird die Eigenregelung exakt (binär) nachgebildet
     terminal_value_factor: float = 0.9
 
 
@@ -132,6 +136,22 @@ class _Idx:
 
 
 def optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float = 10.0) -> OptimizerResult:
+    """Löst den Fahrplan. Ist die nachgebildete Batterie-Eigenregelung in der Zeit nicht lösbar,
+    wird ohne sie (Batterie frei planbar, leicht optimistisch) neu gerechnet."""
+    ems = inp.pv_kw is not None and cfg.battery_kwh > 0 and not cfg.battery_controllable
+    try:
+        res = _optimize(inp, cfg, time_limit_s)
+    except RuntimeError:
+        if not ems:
+            raise
+        res = None
+    if ems and (res is None or (res.status.startswith("Time limit") and res.comfort_shortfall_kwh > 1e-3)):
+        res = _optimize(inp, replace(cfg, battery_controllable=True), time_limit_s)
+        res.status = "Batterie-Nachbildung vereinfacht: " + res.status
+    return res
+
+
+def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) -> OptimizerResult:
     N = len(inp.price_ct)
     dt = cfg.step_h
     has_dhw = inp.w_cap > 0
@@ -145,6 +165,8 @@ def optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float = 10
     hiE, inc = ix.add("hiE", N + 1), ix.add("inc", N)
     imp, exp_, ch, dis = (ix.add(n, N) for n in ("imp", "exp", "ch", "dis"))
     soc, g = ix.add("soc", N + 1), ix.add("g", N)  # g=1: Netzbezug erlaubt, kein Laden
+    # Eigenregelung der Batterie: e leer, w Entladen am Limit, f voll, v Laden am Limit
+    be, bw, bf, bv = (ix.add(n, N) for n in ("be", "bw", "bf", "bv"))
     use_pv = inp.pv_kw is not None
     nv = ix.n
 
@@ -288,6 +310,33 @@ def optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float = 10
         eff = cfg.battery_eff
         cap_b = cfg.battery_kwh
         big_kw = cfg.wp_max_kw + cfg.rod_kw + float(base.max()) + cfg.battery_max_kw + 5.0
+        ems = cap_b > 0 and not cfg.battery_controllable
+        ems_steps = int(round(cfg.battery_ems_h / dt))
+        smin, delta, bmax = cfg.battery_min_soc * cap_b, 0.05, cfg.battery_max_kw
+
+        def ems_rows(t: int) -> None:
+            """Batterie nicht steuerbar: Netzbezug nur, wenn sie leer ist oder schon voll
+            entlädt; Einspeisung nur, wenn sie voll ist oder schon voll lädt."""
+            for blk in (be, bw):
+                integ[blk.start + t] = 1; hi[blk.start + t] = 1
+            a = row(); a[imp.start + t] = 1; a[be.start + t] = -big_kw; a[bw.start + t] = -big_kw
+            add(a, -np.inf, 0)
+            a = row(); a[dis.start + t] = 1; a[bw.start + t] = -bmax
+            add(a, 0, np.inf)
+            a = row(); a[soc.start + t + 1] = 1; a[be.start + t] = cap_b
+            add(a, -np.inf, smin + delta + cap_b)
+            if pv[t] > 0:
+                for blk in (bf, bv):
+                    integ[blk.start + t] = 1; hi[blk.start + t] = 1
+                a = row(); a[exp_.start + t] = 1; a[bf.start + t] = -pv[t]; a[bv.start + t] = -pv[t]
+                add(a, -np.inf, 0)
+                a = row(); a[ch.start + t] = 1; a[bv.start + t] = -min(bmax, pv[t])
+                add(a, 0, np.inf)
+                a = row(); a[soc.start + t + 1] = 1; a[bf.start + t] = -cap_b
+                add(a, -delta, np.inf)
+                # nicht gleichzeitig laden und entladen
+                a = row(); a[dis.start + t] = 1; a[g.start + t] = -bmax
+                add(a, -np.inf, 0)
         hi[exp_] = pv
         for t in range(N):
             hi[ch.start + t] = min(cfg.battery_max_kw, pv[t]) if cap_b > 0 else 0.0
@@ -314,6 +363,8 @@ def optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float = 10
             a = row(); a[soc.start + t + 1] = 1; a[soc.start + t] = -1
             a[ch.start + t] = -eff * dt; a[dis.start + t] = dt / eff
             add(a, 0, 0)
+            if ems and t < ems_steps:
+                ems_rows(t)
         lo[soc] = cfg.battery_min_soc * cap_b
         hi[soc] = cap_b
         s0 = min(max(inp.battery_soc_kwh, lo[soc.start]), cap_b)
@@ -321,6 +372,14 @@ def optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float = 10
     else:
         for blk in (imp, exp_, ch, dis, soc, g):
             hi[blk] = 0
+    if not (use_pv and ems):
+        for blk in (be, bw, bf, bv):
+            hi[blk] = 0
+    else:
+        for blk in (bf, bv):  # nachts ohne PV nicht gebraucht
+            for t in range(N):
+                if integ[blk.start + t] == 0:
+                    hi[blk.start + t] = 0
 
     # Zielfunktion: Punkte je kWh Strom = energy_weight + cost_weight * Preis
     c = np.zeros(nv)
