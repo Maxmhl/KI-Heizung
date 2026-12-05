@@ -23,3 +23,15 @@ def test_fit_recovers_parameters_and_extrapolates():
 def test_cop_falls_with_lift():
     assert cop_estimate(10, 35) > cop_estimate(-10, 35) > cop_estimate(-10, 55)
     assert 1.5 <= cop_estimate(-20, 60) <= 6
+
+
+def test_fit_rejects_mismatched_and_non_finite_data():
+    with pytest.raises(ValueError, match="dieselbe Länge"):
+        fit([20.0] * 10, [5.0] * 9, [30.0] * 10, [1.0] * 10, [0.0] * 10, 1.0)
+    with pytest.raises(ValueError, match="NaN/Inf"):
+        fit([20.0] * 10, [5.0] * 10, [30.0] * 10, [1.0] * 10, [float("nan")] * 10, 1.0)
+
+
+def test_cop_rejects_invalid_eta():
+    with pytest.raises(ValueError, match="eta"):
+        cop_estimate(5.0, 40.0, eta=float("nan"))

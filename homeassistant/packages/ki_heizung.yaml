@@ -233,12 +233,19 @@ template:
           {% else %}fallback{% endif %}
 
   - binary_sensor:
-      # Plan gilt nur bis valid_until – eine veraltete (retained) Nachricht wird ignoriert
+      # Plan gilt nur mit passender Schema-Version, vollständigen Befehlen und Ablaufzeit.
       - name: "KI-Heizung Plan gültig"
         unique_id: ki_heizung_plan_gueltig
         state: >
-          {% set vu = states('sensor.ki_heizung_plan_aktuell') %}
-          {{ vu not in ['unknown', 'unavailable'] and now() < as_datetime(vu) }}
+          {% set vu = as_datetime(states('sensor.ki_heizung_plan_aktuell'), none) %}
+          {% set mode = state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode') %}
+          {{ vu is not none and now() < vu
+             and state_attr('sensor.ki_heizung_plan_aktuell', 'version') | int(-1) == 2
+             and state_attr('sensor.ki_heizung_plan_aktuell', 'wp_enable') in [true, false]
+             and mode in ['puffer', 'warmwasser']
+             and is_number(state_attr('sensor.ki_heizung_plan_aktuell', 'wp_flow_setpoint'))
+             and is_number(state_attr('sensor.ki_heizung_plan_aktuell', 'dhw_wp_target'))
+             and state_attr('sensor.ki_heizung_plan_aktuell', 'heater_rod') in [true, false] }
 
       - name: "KI-Heizung Holz-Sperre"
         unique_id: ki_heizung_holz_sperre
@@ -246,11 +253,34 @@ template:
           {{ is_state('input_boolean.ki_heizung_ich_heize_an', 'on')
              or states('sensor.froeling_s9_status') in ['Vorbereitung', 'Anheizen', 'Heizen'] }}
 
+      # Nur echte, plausible Messwerte gelten als verfügbar. Kein float(0)-Fallback
+      # für sicherheitsrelevante Temperaturen.
+      - name: "KI-Heizung Sensoren gültig"
+        unique_id: ki_heizung_sensoren_gueltig
+        state: >
+          {% set ids = [
+            'sensor.puffer1_oben','sensor.puffer1_mitte','sensor.puffer1_unten',
+            'sensor.puffer2_oben','sensor.puffer2_mitte','sensor.puffer2_unten',
+            'sensor.puffer3_oben','sensor.puffer3_mitte','sensor.puffer3_unten',
+            'sensor.warmwasser_oben','sensor.warmwasser_unten','sensor.aussentemperatur'
+          ] %}
+          {% set ns = namespace(ok=true) %}
+          {% for id in ids %}
+            {% set v = states(id) %}
+            {% if not is_number(v) or (v | float < -10) or (v | float > 110) %}
+              {% set ns.ok = false %}
+            {% endif %}
+          {% endfor %}
+          {{ ns.ok
+             and states('switch.wp_warmwasser') in ['on', 'off']
+             and states('binary_sensor.wp_laeuft') in ['on', 'off'] }}
+
       - name: "KI-Heizung Übertemperatur"
         unique_id: ki_heizung_uebertemperatur
         state: >
-          {{ states('sensor.ki_heizung_puffer_oben') | float(0)
-             >= states('input_number.ki_heizung_puffer_max') | float(85) }}
+          {{ not is_state('binary_sensor.ki_heizung_sensoren_gueltig', 'on')
+             or states('sensor.ki_heizung_puffer_oben') | float(0)
+                >= states('input_number.ki_heizung_puffer_max') | float(85) }}
 
 automation:
   # ---------------------------------------------------------------- Sicherheit
@@ -280,6 +310,40 @@ automation:
           message: >
             Puffer oben {{ states('sensor.ki_heizung_puffer_oben') }} °C. Alle Heizkreise offen,
             WP und Heizstab aus.
+
+  - id: ki_heizung_server_alarm
+    alias: "KI-Heizung: Server- und Optimierungsalarm"
+    mode: queued
+    triggers:
+      - trigger: mqtt
+        topic: "heizung/alert"
+    actions:
+      - action: notify.mobile_app_handy
+        data:
+          title: "KI-Heizung: Optimierung gestoppt"
+          message: "{{ trigger.payload_json.message | default('Unbekannter Fehler im KI-Heizungsserver') }}"
+
+  - id: ki_heizung_sensorfehler
+    alias: "KI-Heizung: Sensorfehler sperrt automatische Wärmeerzeugung"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.ki_heizung_sensoren_gueltig
+        to: "off"
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.ki_heizung_sensoren_gueltig
+        state: "off"
+    actions:
+      - action: switch.turn_off
+        target:
+          entity_id: [switch.wp_freigabe, switch.heizstab]
+      - action: notify.mobile_app_handy
+        data:
+          title: "KI-Heizung: Sensorfehler"
+          message: "Mindestens ein Temperaturfühler fehlt oder liefert einen unplausiblen Wert. KI-Regelung und Wärmeerzeugung wurden gesperrt; bitte Sensoren prüfen."
 
   - id: ki_heizung_uebertemperatur
     alias: "KI-Heizung: Übertemperatur sperrt WP und Heizstab"
@@ -417,7 +481,8 @@ automation:
     variables:
       gesperrt: >
         {{ is_state('binary_sensor.ki_heizung_holz_sperre', 'on')
-           or is_state('binary_sensor.ki_heizung_uebertemperatur', 'on') }}
+           or is_state('binary_sensor.ki_heizung_uebertemperatur', 'on')
+           or not is_state('binary_sensor.ki_heizung_sensoren_gueltig', 'on') }}
       vorlauf_max: "{{ states('input_number.ki_heizung_wp_vorlauf_max') | float(55) }}"
       bedarf: "{{ states('sensor.ki_heizung_vorlauf_bedarf') | float(40) }}"
       oben: "{{ states('sensor.ki_heizung_puffer_oben') | float(0) }}"
@@ -432,15 +497,18 @@ automation:
             sequence:
               - variables:
                   plan_wp: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'wp_enable') == true }}"
+                  plan_ww: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode') == 'warmwasser' }}"
+                  ventil_ok: "{{ is_state('switch.wp_warmwasser', 'on') == plan_ww }}"
+                  plan_wp_sicher: "{{ plan_wp and ventil_ok and not gesperrt }}"
                   plan_stab: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'heater_rod') == true }}"
                   soll: >
                     {{ [state_attr('sensor.ki_heizung_plan_aktuell', 'wp_flow_setpoint') | float(bedarf),
                         vorlauf_max] | min }}
               - if:   # nur schalten, wenn sich etwas ändert (Impuls-Coils nicht jede Minute senden)
                   - condition: template
-                    value_template: "{{ is_state('switch.wp_freigabe', 'on') != (plan_wp and not gesperrt) }}"
+                    value_template: "{{ is_state('switch.wp_freigabe', 'on') != plan_wp_sicher }}"
                 then:
-                  - action: "switch.turn_{{ 'on' if (plan_wp and not gesperrt) else 'off' }}"
+                  - action: "switch.turn_{{ 'on' if plan_wp_sicher else 'off' }}"
                     target:
                       entity_id: switch.wp_freigabe
               - if:
@@ -452,15 +520,15 @@ automation:
                       entity_id: number.wp_vorlauf_soll
                     data:
                       value: "{{ soll }}"
-              # Warmwasser: WP-Funktion nur in den geplanten Schritten freigeben
-              - variables:
-                  plan_ww: >
-                    {{ plan_wp and not gesperrt
-                       and state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode') == 'warmwasser' }}
+              # Ventilstellung muss zum Plan passen; bei Abweichung bleibt die WP aus.
               - if:
                   - condition: template
                     value_template: "{{ is_state('switch.wp_warmwasser', 'on') != plan_ww }}"
                 then:
+                  # Das Umschaltventil niemals bei freigegebenem Verdichter bewegen.
+                  - action: switch.turn_off
+                    target:
+                      entity_id: switch.wp_freigabe
                   - action: "switch.turn_{{ 'on' if plan_ww else 'off' }}"
                     target:
                       entity_id: switch.wp_warmwasser
@@ -515,6 +583,9 @@ automation:
               - condition: state
                 entity_id: switch.wp_warmwasser
                 state: "off"
+              - condition: state
+                entity_id: binary_sensor.ki_heizung_sensoren_gueltig
+                state: "on"
             then:
               - action: switch.turn_on
                 target:
@@ -634,12 +705,15 @@ automation:
               'wp_modus': 'warmwasser' if is_state('switch.wp_warmwasser', 'on') else 'puffer',
               'wp_laufzeit_min': ((now() - states.binary_sensor.wp_laeuft.last_changed).total_seconds() / 60)
                                  | round(0) if wp_an else 0,
+              'wp_stillstand_min': ((now() - states.binary_sensor.wp_laeuft.last_changed).total_seconds() / 60)
+                                   | round(0) if not wp_an else 0,
               'wp_gesperrt_bis': sperre_bis,
               'holz_sperre': holz,
               'holz_brennt': states('sensor.froeling_s9_status') in ['Anheizen', 'Heizen'],
               'uebertemperatur': is_state('binary_sensor.ki_heizung_uebertemperatur', 'on'),
               'heizstab': is_state('switch.heizstab', 'on'),
               'modus': states('sensor.ki_heizung_modus'),
+              'sensoren_ok': is_state('binary_sensor.ki_heizung_sensoren_gueltig', 'on'),
               'raeume': n.r,
               'pv_prognose': n.pv,
               'pv_leistung_w': watt(ent('pv_leistung')) | float(none),

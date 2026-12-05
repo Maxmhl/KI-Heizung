@@ -17,6 +17,7 @@ die Zapfung. Unter ``min_duration`` gilt sie als kurze Zapfung, nicht als Dusche
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from datetime import datetime, timedelta
 
 from .buffer import CP_KWH_PER_L_K
@@ -40,6 +41,7 @@ class BufferDrawDetector:
     drop_k_per_min: float = 0.4
     quiet: timedelta = timedelta(minutes=4)
     min_duration: timedelta = timedelta(minutes=3)
+    max_sample_gap: timedelta = timedelta(minutes=10)
     t_ref: float = 12.0  # Kaltwasser, Bezug für den Energieinhalt
     _last: tuple[datetime, float] | None = field(default=None, init=False)
     _start: datetime | None = field(default=None, init=False)
@@ -53,6 +55,18 @@ class BufferDrawDetector:
 
     def update(self, now: datetime, t_top: float, t_bottom: float, charging: bool = False) -> DrawEvent | None:
         """Neuen Messwert verarbeiten. Liefert eine abgeschlossene Zapfung zurück."""
+        if not math.isfinite(t_top) or not math.isfinite(t_bottom):
+            raise ValueError("Warmwasserfühler müssen endliche Temperaturen liefern")
+        if self._last is not None:
+            gap = now - self._last[0]
+            if gap.total_seconds() <= 0 or gap > self.max_sample_gap:
+                # Lücke oder rückwärts laufende Uhr: kein Zapfereignis über die
+                # unbeobachtete Zeit hinweg konstruieren.
+                self._start = None
+                self._last_drop = None
+                self._last = (now, t_bottom)
+                self._prev_energy = (now, self.energy(t_top, t_bottom))
+                return None
         e = self.energy(t_top, t_bottom)
         rate = 0.0
         if self._last is not None:

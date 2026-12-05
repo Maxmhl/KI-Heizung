@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import numpy as np
@@ -36,7 +36,9 @@ class PlantSnapshot:
     buffer: BufferStack
     dhw: BufferStack | None  # None bei Frischwasserstation
     wp_on: bool = False
+    wp_mode: str = "puffer"
     wp_run_steps: int = 0
+    wp_off_steps: int = 0
     wp_locked_until: datetime | None = None  # Holz-Sperre, Taktsperre, Störung
     wood_burning: bool = False
     wood_lock: bool = False  # "Ich heize gleich an" aktiv
@@ -80,9 +82,53 @@ def plan(
     excitation: Excitation | None = None,
     base_load_kw: list[float] | None = None,
 ) -> tuple[dict[str, Any], OptimizerResult]:
+    if not math.isfinite(ocfg.step_h) or ocfg.step_h <= 0:
+        raise ValueError("Optimizer step_h muss positiv und endlich sein")
+    if not math.isfinite(pcfg.horizon_h) or pcfg.horizon_h <= 0:
+        raise ValueError("Planungshorizont muss positiv und endlich sein")
+    ratio = pcfg.horizon_h / ocfg.step_h
+    if not math.isclose(ratio, round(ratio), rel_tol=0.0, abs_tol=1e-8):
+        raise ValueError("horizon_h muss ein ganzzahliges Vielfaches von step_h sein")
+    if snap.now.tzinfo is None or snap.now.utcoffset() is None:
+        raise ValueError("PlantSnapshot.now muss eine zeitzonenbewusste Zeit sein")
+    if not math.isfinite(snap.t_out) or not -60 <= snap.t_out <= 60:
+        raise ValueError("Außentemperatur fehlt oder liegt außerhalb des plausiblen Bereichs")
+    if pcfg.dhw_mode not in ("speicher", "brauchwasser", "friwa"):
+        raise ValueError("Unbekannter dhw_mode")
+    if snap.wp_mode not in ("puffer", "warmwasser") or snap.wp_run_steps < 0 or snap.wp_off_steps < 0:
+        raise ValueError("Ungültiger aktueller WP-Ventilmodus oder Laufzeit")
+    if pcfg.dhw_mode == "speicher" and pcfg.legionella_by not in ("wp", "heizstab"):
+        raise ValueError("legionella_by muss 'wp' oder 'heizstab' sein")
+    if pcfg.legionella_interval_days <= 0 or pcfg.dhw_t_min > pcfg.dhw_t_wp_max:
+        raise ValueError("Ungültige Warmwasser- oder Legionellenparameter")
+    if pcfg.buffer_t_max <= pcfg.t_return or pcfg.dhw_t_wp_max <= pcfg.dhw_t_cold:
+        raise ValueError("Ungültige Speicher-Temperaturgrenzen")
+    if pcfg.dhw_mode in ("speicher", "brauchwasser") and snap.dhw is None:
+        raise ValueError("Warmwasserspeicher-Modus aktiv, aber keine gültigen WW-Fühlerdaten vorhanden")
+    if snap.wp_locked_until is not None and (
+        snap.wp_locked_until.tzinfo is None or snap.wp_locked_until.utcoffset() is None
+    ):
+        raise ValueError("wp_locked_until muss zeitzonenbewusst sein")
+    if snap.last_legionella is not None and (
+        snap.last_legionella.tzinfo is None or snap.last_legionella.utcoffset() is None
+    ):
+        raise ValueError("last_legionella muss zeitzonenbewusst sein")
+    if snap.pv_forecast and ocfg.battery_kwh > 0 and snap.battery_soc_pct is None:
+        raise ValueError("Batterie-SoC fehlt – keine belastbare PV/Batterie-Optimierung möglich")
+    for series_name, values in (("t_out_forecast", t_out_forecast), ("solar_forecast", solar_forecast),
+                                ("dhw_profile_kw", dhw_profile_kw)):
+        if any(not math.isfinite(float(v)) for v in values):
+            raise ValueError(f"{series_name} enthält NaN/Inf")
+    if any(float(v) < 0 for v in solar_forecast + dhw_profile_kw):
+        raise ValueError("Solar- und Warmwasserprognosen dürfen nicht negativ sein")
+    if any(not -60 <= float(v) <= 60 for v in t_out_forecast):
+        raise ValueError("Außentemperaturprognose außerhalb des plausiblen Bereichs")
+    if base_load_kw is not None and any(not math.isfinite(float(v)) or float(v) < 0 for v in base_load_kw):
+        raise ValueError("Hauslastprognose enthält ungültige Werte")
     dt = timedelta(hours=ocfg.step_h)
-    N = int(pcfg.horizon_h / ocfg.step_h)
+    N = int(round(ratio))
     start = _floor(snap.now, dt)
+    wood_allowed = [pcfg_time_allowed(_plus_elapsed(start, t * dt), ocfg.wood_hours) for t in range(N)]
     prices = tariff.series(start, N, dt)
     t_out = _fit_len(t_out_forecast, N, snap.t_out)
     solar = _fit_len(solar_forecast, N, 0.0)
@@ -118,9 +164,12 @@ def plan(
         e_min=pcfg.buffer_reserve_min_kwh,
         e_cap=e_cap,
         wp_on_now=snap.wp_on,
+        dhw_mode_now=(snap.wp_mode == "warmwasser"),
         wp_run_steps_now=snap.wp_run_steps,
+        wp_off_steps_now=snap.wp_off_steps,
         wp_locked_steps=_steps_until(start, snap.wp_locked_until, dt, N),
         wood_burning=snap.wood_burning or snap.wood_lock,
+        wood_allowed=wood_allowed,
         e_low=min(e_low, e_cap),
         cop_buffer_high=cop_hi,
     )
@@ -136,7 +185,8 @@ def plan(
         inp.w_min = _energy(v, pcfg.dhw_t_min, pcfg.dhw_t_cold)
         inp.w_cap = _energy(v, pcfg.dhw_t_wp_max, pcfg.dhw_t_cold)
         due = snap.last_legionella is None or (
-            snap.now - snap.last_legionella >= timedelta(days=pcfg.legionella_interval_days)
+            snap.now.timestamp() - snap.last_legionella.timestamp()
+            >= pcfg.legionella_interval_days * 86400
         )
         lift_kwh = _energy(v, pcfg.legionella_temp, pcfg.dhw_t_wp_max)
         w60 = _energy(v, pcfg.legionella_temp, pcfg.dhw_t_cold)
@@ -147,16 +197,35 @@ def plan(
             k = max(2, math.ceil(lift_kwh / (0.5 * ocfg.wp_max_kw * ocfg.step_h)))
             cop60 = [cop_estimate(to, pcfg.legionella_temp + 3) for to in t_out]
             score = [(ocfg.energy_weight + ocfg.cost_weight * p) / c for p, c in zip(prices, cop60)]
-            legionella_steps = _cheapest_block(score[:day], k)
-            end = legionella_steps[-1] + 1
-            for t in legionella_steps:
-                inp.cop_dhw[t] = cop60[t]
-            # Obergrenze: während des Hubs 60 °C, danach nur so hoch, wie der Speicher
-            # durch Verluste von selbst abkühlt (kein erneutes Nachladen über 52 °C)
-            keep = 1 - ocfg.dhw_loss_per_h * ocfg.step_h
-            for t in range(legionella_steps[0] + 1, N + 1):
-                inp.w_cap_at[t] = max(inp.w_cap, w60 * keep ** max(0, t - end))
-            inp.w_required_at = {end: w60 * 0.98}
+            lock_steps = _steps_until(start, snap.wp_locked_until, dt, N)
+            off_remaining = max(0, ocfg.wp_min_off_steps - snap.wp_off_steps)
+            if snap.wp_mode == "warmwasser" and not snap.wp_on:
+                first_charge = max(lock_steps, off_remaining)
+            elif snap.wp_mode == "warmwasser":
+                first_charge = lock_steps
+            elif snap.wp_on and lock_steps == 0:
+                run_remaining = max(0, ocfg.wp_min_run_steps - snap.wp_run_steps)
+                first_charge = max(run_remaining + 2, run_remaining + ocfg.wp_min_off_steps)
+            elif lock_steps > 0:
+                first_charge = max(lock_steps + 1, off_remaining)
+            else:
+                switch_step = 0 if snap.wp_off_steps >= 1 else 1
+                first_charge = max(switch_step + 1, off_remaining)
+            available = score[first_charge:min(day, N)]
+            if len(available) >= k:
+                legionella_steps = [
+                    first_charge + i for i in _cheapest_block(available, k)
+                ]
+            if legionella_steps:
+                end = legionella_steps[-1] + 1
+                for t in legionella_steps:
+                    inp.cop_dhw[t] = cop60[t]
+                # Obergrenze: während des Hubs 60 °C, danach nur so hoch, wie der Speicher
+                # durch Verluste von selbst abkühlt (kein erneutes Nachladen über 52 °C)
+                keep = 1 - ocfg.dhw_loss_per_h * ocfg.step_h
+                for t in range(legionella_steps[0] + 1, N + 1):
+                    inp.w_cap_at[t] = max(inp.w_cap, w60 * keep ** max(0, t - end))
+                inp.w_required_at = {end: w60 * 0.98}
         elif pcfg.dhw_mode == "speicher" and due and ocfg.rod_kw > 0 and ocfg.rod_target == "dhw":
             # Reserve: Hub mit dem Heizstab in der günstigsten Zeit
             k = max(1, math.ceil(lift_kwh / (ocfg.rod_kw * ocfg.step_h)))
@@ -169,10 +238,10 @@ def plan(
 
     steps = []
     for t in range(N):
-        to_dhw = has_dhw and res.q_dhw[t] > res.q_buffer[t]
+        to_dhw = has_dhw and bool(res.dhw_mode[t])
         steps.append(
             {
-                "start": (start + t * dt).isoformat(),
+                "start": _plus_elapsed(start, t * dt).isoformat(),
                 "wp_enable": bool(res.wp_on[t]),
                 "wp_mode": "warmwasser" if to_dhw else "puffer",
                 "wp_power_kw": round(float(res.q_buffer[t] + res.q_dhw[t]), 1),
@@ -189,7 +258,7 @@ def plan(
                 "heater_rod": bool(res.rod_on[t]),
                 "price_ct": prices[t],
                 # Test-Zyklus fürs Lernen der Gebäudeträgheit (nur wenn in HA eingeschaltet)
-                "lern_offset_k": excitation.offset_k(start + t * dt) if excitation else 0.0,
+                "lern_offset_k": excitation.offset_k(_plus_elapsed(start, t * dt)) if excitation else 0.0,
             }
         )
 
@@ -203,10 +272,13 @@ def plan(
         reasons.append(
             f"PV: {sum(inp.pv_kw) * ocfg.step_h:.0f} kWh erwartet, davon {res.pv_used_kwh:.1f} kWh für Wärme"
         )
+        reasons.append("Hinweis: PV-/Netzstrom-Zuordnung ist eine Näherung, keine geeichte Messung.")
+    if "vereinfacht" in res.status.lower():
+        reasons.append("WARNUNG: Batterieregelung wurde im Optimierer vereinfacht nachgebildet.")
     if res.wood_start is not None:
-        when = start + res.wood_start * dt
+        when = _plus_elapsed(start, res.wood_start * dt)
         reasons.append(f"Holz-Abbrand geplant ab {when:%H:%M}")
-        if when - snap.now <= timedelta(hours=3):
+        if when.timestamp() - snap.now.timestamp() <= timedelta(hours=3).total_seconds():
             notes.append(
                 {
                     "kind": "ofen_anheizen",
@@ -217,12 +289,12 @@ def plan(
             )
     if legionella_steps:
         wer = "WP" if pcfg.legionella_by == "wp" else "Heizstab"
-        reasons.append(f"Legionellen-Hub per {wer} ab {start + legionella_steps[0] * dt:%a %H:%M}")
+        reasons.append(f"Legionellen-Hub per {wer} ab {_plus_elapsed(start, legionella_steps[0] * dt):%a %H:%M}")
 
     full = {
         "version": PLAN_VERSION,
         "created": snap.now.isoformat(),
-        "valid_until": (start + N * dt).isoformat(),
+        "valid_until": _plus_elapsed(start, N * dt).isoformat(),
         "model_version": pcfg.model_version,
         "step_minutes": int(ocfg.step_h * 60),
         "steps": steps,
@@ -235,13 +307,17 @@ def plan(
 def pv_series(points: list[tuple[datetime, float]], start: datetime, n: int, dt: timedelta) -> list[float]:
     """PV-Prognose (Zeitpunkte mit kW) linear auf die Schrittmitten interpolieren; außerhalb 0."""
     pts = sorted(points)
+    if any(t.tzinfo is None or t.utcoffset() is None for t, _ in pts):
+        raise ValueError("PV-Zeitpunkte müssen zeitzonenbewusst sein")
+    if any(not math.isfinite(float(v)) or float(v) < 0 for _, v in pts):
+        raise ValueError("PV-Prognose enthält ungültige Leistungen")
     if not pts:
         return [0.0] * n
     xs = [p[0].timestamp() for p in pts]
     ys = [max(0.0, float(p[1])) for p in pts]
     out = []
     for i in range(n):
-        x = (start + (i + 0.5) * dt).timestamp()
+        x = _plus_elapsed(start, (i + 0.5) * dt).timestamp()
         out.append(float(np.interp(x, xs, ys, left=0.0, right=0.0)))
     return out
 
@@ -249,11 +325,13 @@ def pv_series(points: list[tuple[datetime, float]], start: datetime, n: int, dt:
 def current_step(full_plan: dict[str, Any], now: datetime) -> dict[str, Any] | None:
     """Der gerade gültige Schritt mit eigenem valid_until (Schrittende + 5 min)."""
     step_len = timedelta(minutes=full_plan["step_minutes"])
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("current_step benötigt einen zeitzonenbewussten Zeitpunkt")
     for s in full_plan["steps"]:
         st = datetime.fromisoformat(s["start"])
-        if st <= now < st + step_len:
+        if st.timestamp() <= now.timestamp() < _plus_elapsed(st, step_len).timestamp():
             out = dict(s)
-            out["valid_until"] = (st + step_len + GRACE).isoformat()
+            out["valid_until"] = _plus_elapsed(st, step_len + GRACE).isoformat()
             out["model_version"] = full_plan["model_version"]
             return out
     return None
@@ -270,13 +348,32 @@ def _heating_curve(t_out: float, pcfg: PlannerConfig) -> float:
 
 def _floor(t: datetime, step: timedelta) -> datetime:
     secs = int(step.total_seconds())
-    return t - timedelta(seconds=(t.minute * 60 + t.second) % secs, microseconds=t.microsecond)
+    if secs <= 0 or t.tzinfo is None or t.utcoffset() is None:
+        raise ValueError("Floor benötigt eine positive Schrittweite und zeitzonenbewusste Zeit")
+    utc = t.astimezone(timezone.utc)
+    stamp = math.floor(utc.timestamp() / secs) * secs
+    return datetime.fromtimestamp(stamp, timezone.utc).astimezone(t.tzinfo)
 
 
 def _steps_until(start: datetime, until: datetime | None, dt: timedelta, n: int) -> int:
-    if until is None or until <= start:
+    if until is None:
         return 0
-    return min(n, math.ceil((until - start) / dt))
+    if until.tzinfo is None or until.utcoffset() is None:
+        raise ValueError("Sperrzeit muss zeitzonenbewusst sein")
+    seconds = until.timestamp() - start.timestamp()
+    if seconds <= 0:
+        return 0
+    return min(n, math.ceil(seconds / dt.total_seconds()))
+
+
+def _plus_elapsed(start: datetime, delta: timedelta) -> datetime:
+    """Add real elapsed time, not wall-clock time across DST transitions."""
+    return (start.astimezone(timezone.utc) + delta).astimezone(start.tzinfo)
+
+
+def pcfg_time_allowed(moment: datetime, wood_hours: tuple[int, int]) -> bool:
+    hour = moment.hour + moment.minute / 60
+    return wood_hours[0] <= hour < wood_hours[1]
 
 
 def _fit_len(vals: list[float], n: int, default: float) -> list[float]:

@@ -37,3 +37,12 @@ def test_standby_loss_and_charging_are_ignored():
     # beim Laden kann unten kurz fallen (Umschichtung) – kein Ereignis
     mixing = [(50.0, 45.0), (52.0, 43.0), (54.0, 42.0), (55.0, 44.0)] + [(55.0, 46.0)] * 6
     assert _feed(BufferDrawDetector(), mixing, charging=True) == []
+
+
+def test_missing_samples_reset_draw_detector():
+    det = BufferDrawDetector()
+    t = datetime(2026, 12, 5, 6, 30)
+    det.update(t, 55.0, 50.0)
+    det.update(t + timedelta(minutes=1), 55.0, 49.0)
+    # A long telemetry outage must not be interpreted as a huge shower.
+    assert det.update(t + timedelta(minutes=30), 54.0, 35.0) is None

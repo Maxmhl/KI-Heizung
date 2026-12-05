@@ -15,6 +15,7 @@ Zeitkonstante des Raums: tau = 1/a (Stunden).
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Sequence
 
 import numpy as np
@@ -47,8 +48,16 @@ def fit(
     Tf = np.asarray(t_flow, float)
     P = np.asarray(pump_on, float)
     S = np.asarray(solar, float)
+    if not math.isfinite(dt_h) or dt_h <= 0:
+        raise ValueError("dt_h muss positiv und endlich sein")
     if len(T) < 10:
         raise ValueError("Zu wenige Daten für das RC-Modell (mind. 10 Punkte)")
+    if any(len(v) != len(T) for v in (To, Tf, P, S)):
+        raise ValueError("Alle RC-Zeitreihen müssen dieselbe Länge haben")
+    if not all(np.all(np.isfinite(v)) for v in (T, To, Tf, P, S)):
+        raise ValueError("RC-Trainingsdaten enthalten NaN/Inf")
+    if np.any((P < 0) | (P > 1)) or np.any(S < 0):
+        raise ValueError("Pumpenstatus muss 0..1 und Solarstrahlung nicht-negativ sein")
 
     dTdt = (T[1:] - T[:-1]) / dt_h
     X = np.column_stack(
@@ -56,6 +65,10 @@ def fit(
     )
     ok = np.all(np.isfinite(X), axis=1) & np.isfinite(dTdt)
     X, y = X[ok], dTdt[ok]
+    if len(y) < 9:
+        raise ValueError("Zu wenige gültige RC-Messintervalle")
+    if np.linalg.matrix_rank(X) < 2:
+        raise ValueError("RC-Messdaten enthalten zu wenig Anregung für einen belastbaren Fit")
     coef, _ = nnls(X, y)
     rmse = float(np.sqrt(np.mean((X @ coef - y) ** 2))) if len(y) else float("nan")
     return RCParams(a=float(coef[0]), b=float(coef[1]), c=float(coef[2]), rmse=rmse)
@@ -104,8 +117,15 @@ class HouseHeatModel:
 
     def fit(self, heat_kw: Sequence[float], t_in: Sequence[float], t_out: Sequence[float], solar: Sequence[float]) -> None:
         """Schätzt UA und Solargewinn aus gemessener Heizleistung (z. B. Tagesmittel)."""
-        X = np.column_stack([np.asarray(t_in) - np.asarray(t_out), -np.asarray(solar, float)])
-        coef, _ = nnls(X, np.asarray(heat_kw, float))
+        inside, outside, sun, heat = (np.asarray(v, float) for v in (t_in, t_out, solar, heat_kw))
+        if not (len(inside) == len(outside) == len(sun) == len(heat)) or len(heat) < 3:
+            raise ValueError("Hausmodell benötigt gleich lange Zeitreihen mit mindestens 3 Punkten")
+        if not all(np.all(np.isfinite(v)) for v in (inside, outside, sun, heat)):
+            raise ValueError("Hausmodell-Trainingsdaten enthalten NaN/Inf")
+        if np.any(sun < 0) or np.any(heat < 0):
+            raise ValueError("Solarstrahlung und Heizleistung dürfen nicht negativ sein")
+        X = np.column_stack([inside - outside, -sun])
+        coef, _ = nnls(X, heat)
         if coef[0] > 0:
             self.ua_kw_per_k = float(coef[0])
             self.solar_gain_kw_per_wm2 = float(coef[1])
@@ -113,6 +133,8 @@ class HouseHeatModel:
 
 def cop_estimate(t_out: float, t_flow: float, eta: float = 0.45) -> float:
     """Startwert für den COP (Carnot mit Gütegrad), bis das gelernte Kennfeld genug Daten hat."""
+    if not all(math.isfinite(v) for v in (t_out, t_flow, eta)) or eta <= 0:
+        raise ValueError("COP-Eingaben müssen endlich sein und eta > 0")
     lift = max(5.0, t_flow + 5.0 - (t_out - 5.0))  # Kondensator ~5 K über Vorlauf, Verdampfer ~5 K unter Außen
     cop = eta * (t_flow + 5.0 + 273.15) / lift
     return float(min(6.0, max(1.5, cop)))

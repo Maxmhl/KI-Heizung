@@ -20,6 +20,7 @@ Verschaltung:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Literal, Sequence
 
 CP_KWH_PER_L_K = 4.186 / 3600.0  # 1 l Wasser ~ 1 kg
@@ -32,10 +33,20 @@ class Layer:
     temp: float
     volume_l: float
 
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.temp) or not -20 <= self.temp <= 120:
+            raise ValueError("Pufferschichttemperatur außerhalb des plausiblen Bereichs")
+        if not math.isfinite(self.volume_l) or self.volume_l <= 0:
+            raise ValueError("Pufferschichtvolumen muss positiv und endlich sein")
+
 
 @dataclass(frozen=True)
 class BufferStack:
     layers: list[Layer]  # vom heißesten Ende (oben) zum kältesten Ende (unten)
+
+    def __post_init__(self) -> None:
+        if not self.layers:
+            raise ValueError("BufferStack benötigt mindestens eine Schicht")
 
     @property
     def volume_l(self) -> float:
@@ -76,6 +87,12 @@ def build_stack(
     topology: Topology = "series",
 ) -> BufferStack | None:
     """tanks: je Puffer die Fühler oben -> unten (fehlende Werte = None)."""
+    if not math.isfinite(volume_per_tank_l) or volume_per_tank_l <= 0:
+        raise ValueError("volume_per_tank_l muss positiv und endlich sein")
+    if topology not in ("series", "parallel"):
+        raise ValueError(f"Unbekannte Verschaltung: {topology}")
+    if not tanks or any(not t for t in tanks):
+        return None
     filled = [_fill_missing(list(t)) for t in tanks]
     if any(f is None for f in filled) or not filled:
         return None

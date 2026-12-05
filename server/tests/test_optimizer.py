@@ -51,3 +51,130 @@ def test_start_penalty_reduces_switching():
     cheap = optimize(_inp(), OptimizerConfig(wood_enabled=False, start_penalty=0.0))
     calm = optimize(_inp(), OptimizerConfig(wood_enabled=False, start_penalty=2000.0))
     assert calm.starts <= cheap.starts
+
+
+
+def test_heat_pump_never_charges_buffer_and_dhw_simultaneously():
+    inp = _inp(
+        w0=0.0,
+        w_min=8.0,
+        w_cap=20.0,
+        dhw_demand_kw=[0.0] * N,
+        heat_demand_kw=[4.0] * N,
+    )
+    res = optimize(inp, OptimizerConfig(wood_enabled=False))
+    assert np.all((res.q_buffer < 1e-6) | (res.q_dhw < 1e-6))
+    assert np.all(res.q_buffer + res.q_dhw <= 32.0 + 1e-6)
+
+
+def test_dhw_mode_exclusivity_when_both_stores_need_heat():
+    inp = _inp(
+        w0=0.0,
+        w_min=12.0,
+        w_cap=30.0,
+        dhw_demand_kw=[0.5] * N,
+        heat_demand_kw=[4.0] * N,
+    )
+    res = optimize(inp, OptimizerConfig(wood_enabled=False))
+    # A single compressor/hydraulic path cannot serve both loads in one 15-min step.
+    assert np.all((res.q_buffer < 1e-6) | (res.q_dhw < 1e-6))
+
+
+def test_optimizer_rejects_mismatched_time_series():
+    import pytest
+    with pytest.raises(ValueError, match="exakt"):
+        optimize(_inp(cop_buffer=[3.5] * (N - 1)), OptimizerConfig(wood_enabled=False))
+
+
+def test_optimizer_rejects_non_finite_measurements():
+    import pytest
+    prices = _prices()
+    prices[3] = float("nan")
+    with pytest.raises(ValueError, match="NaN/Inf"):
+        optimize(_inp(price_ct=prices), OptimizerConfig(wood_enabled=False))
+
+
+def test_optimizer_rejects_invalid_energy_bounds():
+    import pytest
+    with pytest.raises(ValueError, match="Pufferenergie"):
+        optimize(_inp(e_min=160), OptimizerConfig(wood_enabled=False))
+
+
+def test_valve_change_requires_compressor_off_step():
+    inp = _inp(
+        heat_demand_kw=[0.0] * N,
+        w0=0.0,
+        w_min=8.0,
+        w_cap=20.0,
+        dhw_demand_kw=[0.0] * N,
+        dhw_mode_now=False,
+    )
+    res = optimize(inp, OptimizerConfig(wood_enabled=False))
+    switches = [t for t in range(N) if res.dhw_mode[t] != (False if t == 0 else res.dhw_mode[t - 1])]
+    assert switches
+    assert switches[0] >= 1  # noch kein voller Stillstandsschritt gemeldet
+    assert not res.wp_on[switches[0]]
+
+
+def test_already_stopped_compressor_can_switch_valve_immediately():
+    inp = _inp(
+        heat_demand_kw=[0.0] * N,
+        w0=0.0,
+        w_min=8.0,
+        w_cap=20.0,
+        dhw_demand_kw=[0.0] * N,
+        wp_off_steps_now=1,
+        dhw_mode_now=False,
+    )
+    res = optimize(inp, OptimizerConfig(wood_enabled=False))
+    switches = [t for t in range(N) if res.dhw_mode[t] != (False if t == 0 else res.dhw_mode[t - 1])]
+    assert switches and switches[0] == 0
+    assert not res.wp_on[0]
+
+
+def test_valve_does_not_change_during_minimum_compressor_run():
+    inp = _inp(
+        heat_demand_kw=[0.0] * N,
+        w0=0.0,
+        w_min=8.0,
+        w_cap=20.0,
+        dhw_demand_kw=[0.0] * N,
+        wp_on_now=True,
+        wp_run_steps_now=0,
+        dhw_mode_now=False,
+    )
+    res = optimize(inp, OptimizerConfig(wood_enabled=False, wp_min_run_steps=2))
+    assert not res.dhw_mode[:2].any()
+    switches = [t for t in range(N) if res.dhw_mode[t] != (False if t == 0 else res.dhw_mode[t - 1])]
+    assert switches
+    assert switches[0] >= 2
+    assert not res.wp_on[switches[0]]
+    assert not res.wp_on[switches[0] - 1]
+
+
+def test_wood_burn_must_fit_inside_planning_horizon():
+    short = _inp(
+        price_ct=[1.0] * 4,
+        heat_demand_kw=[0.0] * 4,
+        dhw_demand_kw=[0.0] * 4,
+        cop_buffer=[3.5] * 4,
+        cop_dhw=[2.8] * 4,
+        e0=20.0,
+        e_min=0.0,
+        e_cap=150.0,
+    )
+    res = optimize(short, OptimizerConfig(
+        wood_enabled=True, wood_hours=(0, 24), wood_lead_h=0,
+        wood_burn_h=4.0, wood_burn_kwh=50.0,
+        wood_price_ct_per_kwh=0.0, wood_energy_factor=0.0,
+        wood_comfort_malus=0.0,
+    ))
+    assert res.wood_start is None
+
+
+def test_compressor_respects_minimum_off_time():
+    res = optimize(
+        _inp(wp_off_steps_now=0),
+        OptimizerConfig(wood_enabled=False, wp_min_off_steps=2),
+    )
+    assert not res.wp_on[:2].any()
