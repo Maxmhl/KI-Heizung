@@ -159,7 +159,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     wood_per_step = cfg.wood_burn_kwh / burn_steps
 
     ix = _Idx()
-    qb, qd, u, s, r, wb = (ix.add(n, N) for n in ("qb", "qd", "u", "s", "r", "wb"))
+    qb, qd, u, s, r, wb, dhw_mode = (ix.add(n, N) for n in ("qb", "qd", "u", "s", "r", "wb", "dhw_mode"))
     E, W = ix.add("E", N + 1), ix.add("W", N + 1)
     slE, slW = ix.add("slE", N + 1), ix.add("slW", N + 1)
     hiE, inc = ix.add("hiE", N + 1), ix.add("inc", N)
@@ -173,11 +173,12 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     lo = np.zeros(nv)
     hi = np.full(nv, np.inf)
     integ = np.zeros(nv)
-    for blk in (u, s, r, wb):
+    for blk in (u, s, r, wb, dhw_mode):
         hi[blk] = 1
         integ[blk] = 1
     hi[qb] = cfg.wp_max_kw
     hi[qd] = cfg.wp_max_kw if has_dhw else 0.0
+    hi[dhw_mode] = 1.0 if has_dhw else 0.0
 
     # Zustandsgrenzen (Untergrenzen weich über Schlupf, Obergrenzen hart)
     lo[E], hi[E] = 0.0, inp.e_cap
@@ -231,9 +232,17 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         ubs.append(ub)
 
     for t in range(N):
-        # Leistung nur, wenn WP an; Mindestleistung, wenn an
-        a = row(); a[qb.start + t] = 1; a[qd.start + t] = 1; a[u.start + t] = -cfg.wp_max_kw
+        # Die Anlage kann je Zeitschritt nur einen hydraulischen Modus bedienen.
+        # dhw_mode=1 bedeutet WW, dhw_mode=0 bedeutet Puffer. Der Modus ist
+        # zusätzlich an den WP-Betrieb gekoppelt, damit kein Modus "aktiv" bleibt.
+        a = row(); a[dhw_mode.start + t] = 1; a[u.start + t] = -1
         add(a, -np.inf, 0)
+        a = row(); a[qb.start + t] = 1; a[u.start + t] = -cfg.wp_max_kw
+        a[dhw_mode.start + t] = cfg.wp_max_kw
+        add(a, -np.inf, 0)
+        a = row(); a[qd.start + t] = 1; a[dhw_mode.start + t] = -cfg.wp_max_kw
+        add(a, -np.inf, 0)
+        # Mindestleistung gilt für die Summe der beiden (exklusiven) Verbraucher.
         a = row(); a[qb.start + t] = 1; a[qd.start + t] = 1; a[u.start + t] = -cfg.wp_min_kw
         add(a, 0, np.inf)
         # Starts: s_t >= u_t - u_{t-1}
