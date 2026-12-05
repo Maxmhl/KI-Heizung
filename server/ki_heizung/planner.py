@@ -38,6 +38,7 @@ class PlantSnapshot:
     wp_on: bool = False
     wp_mode: str = "puffer"
     wp_run_steps: int = 0
+    wp_off_steps: int = 0
     wp_locked_until: datetime | None = None  # Holz-Sperre, Taktsperre, Störung
     wood_burning: bool = False
     wood_lock: bool = False  # "Ich heize gleich an" aktiv
@@ -94,7 +95,7 @@ def plan(
         raise ValueError("Außentemperatur fehlt oder liegt außerhalb des plausiblen Bereichs")
     if pcfg.dhw_mode not in ("speicher", "brauchwasser", "friwa"):
         raise ValueError("Unbekannter dhw_mode")
-    if snap.wp_mode not in ("puffer", "warmwasser") or snap.wp_run_steps < 0:
+    if snap.wp_mode not in ("puffer", "warmwasser") or snap.wp_run_steps < 0 or snap.wp_off_steps < 0:
         raise ValueError("Ungültiger aktueller WP-Ventilmodus oder Laufzeit")
     if pcfg.dhw_mode == "speicher" and pcfg.legionella_by not in ("wp", "heizstab"):
         raise ValueError("legionella_by muss 'wp' oder 'heizstab' sein")
@@ -165,6 +166,7 @@ def plan(
         wp_on_now=snap.wp_on,
         dhw_mode_now=(snap.wp_mode == "warmwasser"),
         wp_run_steps_now=snap.wp_run_steps,
+        wp_off_steps_now=snap.wp_off_steps,
         wp_locked_steps=_steps_until(start, snap.wp_locked_until, dt, N),
         wood_burning=snap.wood_burning or snap.wood_lock,
         wood_allowed=wood_allowed,
