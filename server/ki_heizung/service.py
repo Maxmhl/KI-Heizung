@@ -67,6 +67,10 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
     dhw = None
     if cfg["planner"].get("dhw_mode", "speicher") in ("speicher", "brauchwasser") and msg.get("ww"):
         dhw = build_stack([msg["ww"]], cfg.get("dhw", {}).get("volume_l", 800), "series")
+    wp_mode = msg.get("wp_modus")
+    if wp_mode not in ("puffer", "warmwasser"):
+        _LOGGER.error("WP-Ventilmodus fehlt oder ist unbekannt – kein Plan")
+        return None
     step_min = cfg["optimizer"].get("step_h", 0.25) * 60
     return PlantSnapshot(
         now=now,
@@ -74,6 +78,7 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
         buffer=buf,
         dhw=dhw,
         wp_on=bool(msg.get("wp_laeuft")),
+        wp_mode=wp_mode,
         wp_run_steps=int((msg.get("wp_laufzeit_min") or 0) // step_min),
         wp_locked_until=_dt(msg.get("wp_gesperrt_bis"), now),
         wood_burning=bool(msg.get("holz_brennt")),
