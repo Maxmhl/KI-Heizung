@@ -206,6 +206,8 @@ class Service:
                 self._learn_base_load(payload)
 
     def _learn_base_load(self, payload: dict[str, Any]) -> None:
+        if payload.get("sensoren_ok") is not True:
+            return
         kw = base_load_from_state(payload, self.ocfg.rod_kw)
         if kw is None:
             return
@@ -237,6 +239,8 @@ class Service:
 
     def _detect_draw(self, payload: dict[str, Any]) -> None:
         """Duschen/Zapfungen aus der Abkühlung unten im Warmwasserspeicher erkennen."""
+        if payload.get("sensoren_ok") is not True:
+            return
         ww = payload.get("ww") or []
         if len(ww) < 2 or ww[0] is None or ww[-1] is None:
             return
