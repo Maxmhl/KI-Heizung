@@ -51,3 +51,30 @@ def test_start_penalty_reduces_switching():
     cheap = optimize(_inp(), OptimizerConfig(wood_enabled=False, start_penalty=0.0))
     calm = optimize(_inp(), OptimizerConfig(wood_enabled=False, start_penalty=2000.0))
     assert calm.starts <= cheap.starts
+
+
+
+def test_heat_pump_never_charges_buffer_and_dhw_simultaneously():
+    inp = _inp(
+        w0=0.0,
+        w_min=8.0,
+        w_cap=20.0,
+        dhw_demand_kw=[0.0] * N,
+        heat_demand_kw=[4.0] * N,
+    )
+    res = optimize(inp, OptimizerConfig(wood_enabled=False))
+    assert np.all((res.q_buffer < 1e-6) | (res.q_dhw < 1e-6))
+    assert np.all(res.q_buffer + res.q_dhw <= 32.0 + 1e-6)
+
+
+def test_dhw_mode_exclusivity_when_both_stores_need_heat():
+    inp = _inp(
+        w0=0.0,
+        w_min=12.0,
+        w_cap=30.0,
+        dhw_demand_kw=[0.5] * N,
+        heat_demand_kw=[4.0] * N,
+    )
+    res = optimize(inp, OptimizerConfig(wood_enabled=False))
+    # A single compressor/hydraulic path cannot serve both loads in one 15-min step.
+    assert np.all((res.q_buffer < 1e-6) | (res.q_dhw < 1e-6))
