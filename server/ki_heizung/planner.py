@@ -36,6 +36,7 @@ class PlantSnapshot:
     buffer: BufferStack
     dhw: BufferStack | None  # None bei Frischwasserstation
     wp_on: bool = False
+    wp_mode: str = "puffer"
     wp_run_steps: int = 0
     wp_locked_until: datetime | None = None  # Holz-Sperre, Taktsperre, Störung
     wood_burning: bool = False
@@ -150,6 +151,7 @@ def plan(
         e_min=pcfg.buffer_reserve_min_kwh,
         e_cap=e_cap,
         wp_on_now=snap.wp_on,
+        dhw_mode_now=(snap.wp_mode == "warmwasser"),
         wp_run_steps_now=snap.wp_run_steps,
         wp_locked_steps=_steps_until(start, snap.wp_locked_until, dt, N),
         wood_burning=snap.wood_burning or snap.wood_lock,
@@ -202,7 +204,7 @@ def plan(
 
     steps = []
     for t in range(N):
-        to_dhw = has_dhw and res.q_dhw[t] > res.q_buffer[t]
+        to_dhw = has_dhw and bool(res.dhw_mode[t])
         steps.append(
             {
                 "start": _plus_elapsed(start, t * dt).isoformat(),
@@ -222,7 +224,7 @@ def plan(
                 "heater_rod": bool(res.rod_on[t]),
                 "price_ct": prices[t],
                 # Test-Zyklus fürs Lernen der Gebäudeträgheit (nur wenn in HA eingeschaltet)
-                "lern_offset_k": excitation.offset_k(start + t * dt) if excitation else 0.0,
+                "lern_offset_k": excitation.offset_k(_plus_elapsed(start, t * dt)) if excitation else 0.0,
             }
         )
 
