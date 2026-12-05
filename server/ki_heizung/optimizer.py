@@ -258,6 +258,14 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         add(a, -np.inf, 0)
         a = row(); a[u.start + t] = 1; a[chg] = 1
         add(a, -np.inf, 1)
+        # Zusätzlich muss der Verdichter bereits im vorherigen Schritt aus gewesen
+        # sein. So liegt zwischen Abschalten und Ventilbewegung ein voller Schritt.
+        if t == 0 and inp.wp_on_now:
+            a = row(); a[chg] = 1
+            add(a, 0, 0)
+        elif t > 0:
+            a = row(); a[chg] = 1; a[u.start + t - 1] = 1
+            add(a, -np.inf, 1)
         if has_dhw:
             if t == 0:
                 # Exaktes XOR zum aktuell gemeldeten Ventilzustand.
