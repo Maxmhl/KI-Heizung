@@ -160,7 +160,14 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     N = len(inp.price_ct)
     dt = cfg.step_h
     has_dhw = inp.w_cap > 0
-    burn_steps = max(1, int(round(cfg.wood_burn_h / dt)))
+    burn_ratio = cfg.wood_burn_h / dt
+    if not math.isfinite(burn_ratio) or cfg.wood_burn_h <= 0 or not math.isclose(
+        burn_ratio, round(burn_ratio), rel_tol=0.0, abs_tol=1e-8
+    ):
+        raise ValueError("wood_burn_h muss ein positives Vielfaches von step_h sein")
+    if not math.isfinite(cfg.wood_burn_kwh) or cfg.wood_burn_kwh <= 0:
+        raise ValueError("wood_burn_kwh muss positiv und endlich sein")
+    burn_steps = int(round(burn_ratio))
     wood_per_step = cfg.wood_burn_kwh / burn_steps
 
     ix = _Idx()
@@ -219,7 +226,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         in_window = inp.wood_allowed[t] if inp.wood_allowed is not None else (
             cfg.wood_hours[0] <= hour < cfg.wood_hours[1]
         )
-        allowed = cfg.wood_enabled and not inp.wood_burning and t >= lead and in_window
+        allowed = cfg.wood_enabled and not inp.wood_burning and t >= lead and t + burn_steps <= N and in_window
         if not allowed:
             hi[wb.start + t] = 0
 
@@ -546,6 +553,10 @@ def _validate_problem(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: f
     if cfg.rod_kw < 0 or cfg.battery_kwh < 0 or cfg.battery_max_kw < 0: raise ValueError("Heizstab- und Batterieparameter dürfen nicht negativ sein")
     if not (0 < cfg.battery_eff <= 1) or not (0 <= cfg.battery_min_soc <= 1): raise ValueError("Ungültiger Batterie-Wirkungsgrad oder Mindest-SoC")
     if cfg.rod_target not in ("buffer", "dhw"): raise ValueError("Ungültiges rod_target")
+    if not math.isfinite(cfg.wood_burn_h) or cfg.wood_burn_h <= 0:
+        raise ValueError("wood_burn_h muss positiv und endlich sein")
+    if not math.isfinite(cfg.wood_burn_kwh) or cfg.wood_burn_kwh <= 0:
+        raise ValueError("wood_burn_kwh muss positiv und endlich sein")
     if cfg.max_comfort_shortfall_kwh < 0: raise ValueError("max_comfort_shortfall_kwh darf nicht negativ sein")
     for mapping in (inp.w_required_at, inp.w_cap_at):
         if any(not (0 <= t <= n and math.isfinite(v) and v >= 0) for t, v in mapping.items()): raise ValueError("Ungültige Warmwasser-Zustandsgrenze")
