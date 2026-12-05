@@ -80,8 +80,21 @@ def plan(
     excitation: Excitation | None = None,
     base_load_kw: list[float] | None = None,
 ) -> tuple[dict[str, Any], OptimizerResult]:
+    if not math.isfinite(ocfg.step_h) or ocfg.step_h <= 0:
+        raise ValueError("Optimizer step_h muss positiv und endlich sein")
+    if not math.isfinite(pcfg.horizon_h) or pcfg.horizon_h <= 0:
+        raise ValueError("Planungshorizont muss positiv und endlich sein")
+    ratio = pcfg.horizon_h / ocfg.step_h
+    if not math.isclose(ratio, round(ratio), rel_tol=0.0, abs_tol=1e-8):
+        raise ValueError("horizon_h muss ein ganzzahliges Vielfaches von step_h sein")
+    if snap.now.tzinfo is None or snap.now.utcoffset() is None:
+        raise ValueError("PlantSnapshot.now muss eine zeitzonenbewusste Zeit sein")
+    if not math.isfinite(snap.t_out) or not -60 <= snap.t_out <= 60:
+        raise ValueError("Außentemperatur fehlt oder liegt außerhalb des plausiblen Bereichs")
+    if pcfg.dhw_mode not in ("speicher", "brauchwasser", "friwa"):
+        raise ValueError("Unbekannter dhw_mode")
     dt = timedelta(hours=ocfg.step_h)
-    N = int(pcfg.horizon_h / ocfg.step_h)
+    N = int(round(ratio))
     start = _floor(snap.now, dt)
     prices = tariff.series(start, N, dt)
     t_out = _fit_len(t_out_forecast, N, snap.t_out)
@@ -235,6 +248,14 @@ def plan(
 def pv_series(points: list[tuple[datetime, float]], start: datetime, n: int, dt: timedelta) -> list[float]:
     """PV-Prognose (Zeitpunkte mit kW) linear auf die Schrittmitten interpolieren; außerhalb 0."""
     pts = sorted(points)
+    if any(t.tzinfo is None or t.utcoffset() is None for t, _ in pts):
+        raise ValueError("PV-Zeitpunkte müssen zeitzonenbewusst sein")
+    if any(t.utcoffset() != start.utcoffset() and t.tzinfo == start.tzinfo for t, _ in pts):
+        # Bei echten ZoneInfo-Zonen kann sich der UTC-Offset innerhalb des Horizonts
+        # ändern; das ist zulässig. Der Vergleich dient nur als Hinweis, kein Reject.
+        pass
+    if any(not math.isfinite(float(v)) or float(v) < 0 for _, v in pts):
+        raise ValueError("PV-Prognose enthält ungültige Leistungen")
     if not pts:
         return [0.0] * n
     xs = [p[0].timestamp() for p in pts]
