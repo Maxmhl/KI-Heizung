@@ -1,0 +1,236 @@
+"""Baut aus Anlagenzustand, Prognosen und Tarif den Fahrplan für Home Assistant.
+
+Ausgabe sind zwei MQTT-Nachrichten:
+
+* ``heizung/plan``: der ganze Plan (fürs Dashboard und zur Nachvollziehbarkeit)
+* ``heizung/plan/aktuell``: nur der gerade gültige Schritt, mit ``valid_until``.
+  HA führt ihn nur aus, solange ``now() < valid_until``. Eine veraltete
+  (retained) Nachricht nach einem Absturz wird so automatisch ignoriert, und der
+  Fallback greift.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+import numpy as np
+
+from .buffer import CP_KWH_PER_L_K, BufferStack
+from .learning import Excitation
+from .optimizer import OptimizerConfig, OptimizerInput, OptimizerResult, optimize
+from .rc_model import HouseHeatModel, cop_estimate
+from .tariff import TimeOfUseTariff
+
+PLAN_VERSION = 2
+GRACE = timedelta(minutes=5)
+
+
+@dataclass
+class PlantSnapshot:
+    """Was HA per ``heizung/state`` meldet (bereits ausgewertet)."""
+
+    now: datetime
+    t_out: float
+    buffer: BufferStack
+    dhw: BufferStack | None  # None bei Frischwasserstation
+    wp_on: bool = False
+    wp_run_steps: int = 0
+    wp_locked_until: datetime | None = None  # Holz-Sperre, Taktsperre, Störung
+    wood_burning: bool = False
+    wood_lock: bool = False  # "Ich heize gleich an" aktiv
+    manual_override_rooms: list[str] = field(default_factory=list)
+    last_legionella: datetime | None = None
+
+
+@dataclass
+class PlannerConfig:
+    horizon_h: float = 48
+    t_return: float = 30.0  # °C, Bezug für Puffer-Energie
+    t_required_flow: float = 40.0  # °C, Vorlauf Heizkreise (wird aus dem Modell überschrieben)
+    buffer_t_max: float = 80.0  # °C, bis hier darf geplant werden
+    buffer_reserve_min_kwh: float = 15.0
+    dhw_mode: str = "speicher"  # "speicher" oder "friwa"
+    dhw_t_cold: float = 12.0
+    dhw_t_wp_max: float = 52.0  # WP lädt WW höchstens bis hier (Effizienz)
+    dhw_t_min: float = 45.0
+    legionella_temp: float = 60.0
+    legionella_interval_days: float = 7.0
+    t_room_target: float = 21.0
+    model_version: str = "rc-0.1"
+
+
+def plan(
+    snap: PlantSnapshot,
+    tariff: TimeOfUseTariff,
+    t_out_forecast: list[float],
+    solar_forecast: list[float],
+    dhw_profile_kw: list[float],
+    house: HouseHeatModel,
+    pcfg: PlannerConfig,
+    ocfg: OptimizerConfig,
+    excitation: Excitation | None = None,
+) -> tuple[dict[str, Any], OptimizerResult]:
+    dt = timedelta(hours=ocfg.step_h)
+    N = int(pcfg.horizon_h / ocfg.step_h)
+    start = _floor(snap.now, dt)
+    prices = tariff.series(start, N, dt)
+    t_out = _fit_len(t_out_forecast, N, snap.t_out)
+    solar = _fit_len(solar_forecast, N, 0.0)
+    dhw_kw = _fit_len(dhw_profile_kw, N, 0.0)
+
+    heat = [house.demand_kw(pcfg.t_room_target, to, so) for to, so in zip(t_out, solar)]
+    flow = [_heating_curve(to, pcfg) for to in t_out]
+    cop_b = [cop_estimate(to, f + 5) for to, f in zip(t_out, flow)]
+    cop_d = [cop_estimate(to, pcfg.dhw_t_wp_max + 3) for to in t_out]
+
+    buf = snap.buffer
+    e0 = buf.total_kwh(pcfg.t_return)
+    e_cap = _energy(buf.volume_l, pcfg.buffer_t_max, pcfg.t_return)
+
+    has_dhw = pcfg.dhw_mode == "speicher" and snap.dhw is not None
+    if not has_dhw:
+        # Frischwasserstation: Warmwasser kommt direkt aus dem Puffer
+        heat = [h + d for h, d in zip(heat, dhw_kw)]
+        dhw_kw = [0.0] * N
+
+    inp = OptimizerInput(
+        start_hour=start.hour + start.minute / 60,
+        price_ct=prices,
+        heat_demand_kw=heat,
+        dhw_demand_kw=dhw_kw,
+        cop_buffer=cop_b,
+        cop_dhw=cop_d,
+        e0=e0,
+        e_min=pcfg.buffer_reserve_min_kwh,
+        e_cap=e_cap,
+        wp_on_now=snap.wp_on,
+        wp_run_steps_now=snap.wp_run_steps,
+        wp_locked_steps=_steps_until(start, snap.wp_locked_until, dt, N),
+        wood_burning=snap.wood_burning or snap.wood_lock,
+    )
+
+    legionella_steps: list[int] = []
+    if has_dhw and snap.dhw is not None:
+        v = snap.dhw.volume_l
+        inp.w0 = snap.dhw.total_kwh(pcfg.dhw_t_cold)
+        inp.w_min = _energy(v, pcfg.dhw_t_min, pcfg.dhw_t_cold)
+        inp.w_cap = _energy(v, pcfg.dhw_t_wp_max, pcfg.dhw_t_cold)
+        due = snap.last_legionella is None or (
+            snap.now - snap.last_legionella >= timedelta(days=pcfg.legionella_interval_days)
+        )
+        if due and ocfg.rod_kw > 0 and ocfg.rod_target == "dhw":
+            # Letzter Hub 52 -> 60 °C mit dem Heizstab in der billigsten Zeit
+            lift_kwh = _energy(v, pcfg.legionella_temp, pcfg.dhw_t_wp_max)
+            k = max(1, math.ceil(lift_kwh / (ocfg.rod_kw * ocfg.step_h)))
+            legionella_steps = _cheapest_block(prices[: int(24 / ocfg.step_h)], k)
+            inp.rod_forced_steps = legionella_steps
+            inp.w_cap = _energy(v, pcfg.legionella_temp, pcfg.dhw_t_cold)
+            inp.w_required_at = {legionella_steps[0]: inp.w_cap - lift_kwh * 1.05}
+
+    res = optimize(inp, ocfg)
+
+    steps = []
+    for t in range(N):
+        to_dhw = has_dhw and res.q_dhw[t] > res.q_buffer[t]
+        steps.append(
+            {
+                "start": (start + t * dt).isoformat(),
+                "wp_enable": bool(res.wp_on[t]),
+                "wp_mode": "warmwasser" if to_dhw else "puffer",
+                "wp_power_kw": round(float(res.q_buffer[t] + res.q_dhw[t]), 1),
+                "wp_flow_setpoint": round(pcfg.dhw_t_wp_max + 5 if to_dhw else flow[t] + 5, 1),
+                "circuit_flow_setpoint": round(flow[t], 1),
+                "buffer_target": round(
+                    min(pcfg.buffer_t_max, pcfg.t_return + res.energy_buffer[t + 1] / (buf.volume_l * CP_KWH_PER_L_K)),
+                    1,
+                ),
+                "dhw_target": pcfg.legionella_temp if t in legionella_steps else pcfg.dhw_t_wp_max,
+                "heater_rod": bool(res.rod_on[t]),
+                "price_ct": prices[t],
+                # Test-Zyklus fürs Lernen der Gebäudeträgheit (nur wenn in HA eingeschaltet)
+                "lern_offset_k": excitation.offset_k(start + t * dt) if excitation else 0.0,
+            }
+        )
+
+    notes = []
+    reasons = [
+        f"Kosten Horizont {res.cost_ct / 100:.2f} EUR, {res.starts} WP-Starts",
+        f"Puffer jetzt {e0:.0f} kWh von {e_cap:.0f} kWh, Reserve über {pcfg.t_required_flow:.0f} °C: "
+        f"{buf.reserve_kwh(pcfg.t_required_flow, pcfg.t_return):.0f} kWh",
+    ]
+    if res.wood_start is not None:
+        when = start + res.wood_start * dt
+        reasons.append(f"Holz-Abbrand geplant ab {when:%H:%M}")
+        if when - snap.now <= timedelta(hours=3):
+            notes.append(
+                {
+                    "kind": "ofen_anheizen",
+                    "message": f"Bitte den Holzofen bis ca. {when:%H:%M} anheizen. "
+                    f"Danach im Dashboard 'Ich heize gleich an' drücken.",
+                    "deadline": when.isoformat(),
+                }
+            )
+    if legionella_steps:
+        reasons.append(f"Legionellen-Hub per Heizstab ab {start + legionella_steps[0] * dt:%a %H:%M}")
+
+    full = {
+        "version": PLAN_VERSION,
+        "created": snap.now.isoformat(),
+        "valid_until": (start + N * dt).isoformat(),
+        "model_version": pcfg.model_version,
+        "step_minutes": int(ocfg.step_h * 60),
+        "steps": steps,
+        "notifications": notes,
+        "reasons": reasons,
+    }
+    return full, res
+
+
+def current_step(full_plan: dict[str, Any], now: datetime) -> dict[str, Any] | None:
+    """Der gerade gültige Schritt mit eigenem valid_until (Schrittende + 5 min)."""
+    step_len = timedelta(minutes=full_plan["step_minutes"])
+    for s in full_plan["steps"]:
+        st = datetime.fromisoformat(s["start"])
+        if st <= now < st + step_len:
+            out = dict(s)
+            out["valid_until"] = (st + step_len + GRACE).isoformat()
+            out["model_version"] = full_plan["model_version"]
+            return out
+    return None
+
+
+# --------------------------------------------------------------------------- helpers
+def _energy(volume_l: float, t_hi: float, t_lo: float) -> float:
+    return volume_l * CP_KWH_PER_L_K * max(0.0, t_hi - t_lo)
+
+
+def _heating_curve(t_out: float, pcfg: PlannerConfig) -> float:
+    return min(55.0, max(pcfg.t_room_target + 5, 30.0 + 0.8 * max(0.0, 20.0 - t_out)))
+
+
+def _floor(t: datetime, step: timedelta) -> datetime:
+    secs = int(step.total_seconds())
+    return t - timedelta(seconds=(t.minute * 60 + t.second) % secs, microseconds=t.microsecond)
+
+
+def _steps_until(start: datetime, until: datetime | None, dt: timedelta, n: int) -> int:
+    if until is None or until <= start:
+        return 0
+    return min(n, math.ceil((until - start) / dt))
+
+
+def _fit_len(vals: list[float], n: int, default: float) -> list[float]:
+    if not vals:
+        return [default] * n
+    return (list(vals) + [vals[-1]] * n)[:n]
+
+
+def _cheapest_block(prices: list[float], k: int) -> list[int]:
+    p = np.asarray(prices, float)
+    if k >= len(p):
+        return list(range(len(p)))
+    sums = np.convolve(p, np.ones(k), mode="valid")
+    i = int(np.argmin(sums))
+    return list(range(i, i + k))

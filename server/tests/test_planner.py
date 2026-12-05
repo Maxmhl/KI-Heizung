@@ -1,0 +1,45 @@
+from datetime import datetime, timedelta, timezone
+
+from ki_heizung.buffer import build_stack
+from ki_heizung.optimizer import OptimizerConfig
+from ki_heizung.planner import PlannerConfig, PlantSnapshot, current_step, plan
+from ki_heizung.rc_model import HouseHeatModel
+from ki_heizung.tariff import TimeOfUseTariff
+
+TZ = timezone(timedelta(hours=1))
+
+
+def _snap(**kw):
+    base = dict(
+        now=datetime(2026, 12, 5, 14, 7, tzinfo=TZ),
+        t_out=2.0,
+        buffer=build_stack([[60, 50, 40], [45, 40, 35], [35, 32, 30]]),
+        dhw=build_stack([[50, 48, 40]], 500),
+        last_legionella=datetime(2026, 12, 3, tzinfo=TZ),
+    )
+    base.update(kw)
+    return PlantSnapshot(**base)
+
+
+def _run(snap, **ocfg):
+    tariff = TimeOfUseTariff.from_config(
+        {"base_price_ct": 32, "windows": [{"start": "02:00", "end": "06:00", "price_ct": 22}]}
+    )
+    return plan(snap, tariff, [2.0] * 8, [0.0] * 8, [0.5] * 192, HouseHeatModel(),
+                PlannerConfig(horizon_h=24), OptimizerConfig(**ocfg))
+
+
+def test_plan_has_valid_until_and_current_step():
+    full, _ = _run(_snap())
+    assert full["valid_until"] == "2026-12-06T14:00:00+01:00"
+    step = current_step(full, datetime(2026, 12, 5, 14, 20, tzinfo=TZ))
+    assert step["start"] == "2026-12-05T14:15:00+01:00"
+    assert step["valid_until"] == "2026-12-05T14:35:00+01:00"
+    assert current_step(full, datetime(2026, 12, 7, tzinfo=TZ)) is None
+
+
+def test_legionella_lift_uses_heater_rod_in_cheap_hours():
+    full, res = _run(_snap(last_legionella=None), rod_kw=6.0, rod_target="dhw")
+    rod_steps = [s for s in full["steps"] if s["heater_rod"]]
+    assert rod_steps and all(s["dhw_target"] == 60 for s in rod_steps)
+    assert all(s["price_ct"] == 22 for s in rod_steps)

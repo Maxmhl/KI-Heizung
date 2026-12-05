@@ -1,0 +1,58 @@
+# KI-Heizung
+
+Selbstlernende Heizungssteuerung für Home Assistant: zwei Wärmepumpen (2 × 16 kW,
+Master/Slave, Modbus RTU), 3 × 1000-l-Puffer, Warmwasserspeicher, Heizstab (nur an/aus),
+3 Heizkreise und ein Fröling S9 (Holz, nur per Benachrichtigung "Ofen anheizen").
+
+Architektur und Plan: [Planungsdokument](https://claude.ai/artifact/1M3YcxQZ6GZtU68UyAQvCN)
+
+## Aufbau
+
+| Teil | Wo | Aufgabe |
+| --- | --- | --- |
+| `homeassistant/packages/ki_heizung.yaml` | Home Assistant | Sicherheitsschicht, Regel-Fallback, Puffer-Kennzahlen, Plan-Empfang mit `valid_until`, Zustand an den Server |
+| `server/` | eigener Server (Docker) | Wetter, Octopus-Tarif, Gebäudemodell, MILP-Optimierer (HiGHS), Fahrplan per MQTT |
+
+Grundsatz: **Die KI plant, Home Assistant prüft und schaltet.** Frostschutz, Notkühlung
+(Puffer > 88 °C), Übertemperatur, Heizstab-Grenze und Holz-Sperre sind feste
+HA-Automationen. Ohne gültigen Plan (`now() >= valid_until`) läuft der Fallback.
+
+## Modelle
+
+* **Gebäude/Räume:** physikalisches 1R1C-Modell, Parameter per SciPy-NNLS aus Daten
+  (`server/ki_heizung/rc_model.py`). Extrapoliert physikalisch auch auf starken Frost.
+* **Puffer:** Schichtmodell mit Gesamtenergie, Hochtemperatur-Reserve und freier
+  Kapazität; Reihen- oder Parallelschaltung (`buffer.py`).
+* **Warmwasser:** Duschen werden am Temperaturabfall erkannt; Profil je Wochenstunde,
+  wöchentlich nachgelernt (`dhw.py`, `learning.py`). LightGBM folgt, wenn genug Daten da sind.
+* **Optimierer:** MILP über 48 h in 15-min-Schritten mit `scipy.optimize.milp` (HiGHS):
+  WP an/aus und Leistung, Heizstab, Holz-Abbrand, Strafkosten je Kompressorstart,
+  Platz im Puffer für Holz, Legionellen-Hub per Heizstab in der billigsten Zeit.
+
+## MQTT-Topics
+
+| Topic | Richtung | Inhalt |
+| --- | --- | --- |
+| `heizung/state` | HA → Server | Fühler, WP-Zustand, Sperren (`wp_gesperrt_bis`, `holz_sperre`), jede Minute |
+| `heizung/plan` | Server → HA | ganzer Plan mit Begründungen |
+| `heizung/plan/aktuell` | Server → HA | aktueller Schritt mit `valid_until` (retained) |
+| `heizung/notify` | Server → HA | "Ofen anheizen" |
+| `heizung/heartbeat` | Server → HA | Lebenszeichen |
+
+## Inbetriebnahme
+
+1. `homeassistant/packages/ki_heizung.yaml` nach `config/packages/` kopieren,
+   Platzhalter-Entities ersetzen (Liste oben in der Datei), HA neu starten.
+   Der Schattenmodus ist an: es wird nichts geschaltet.
+2. Server: `cd server && cp config.example.yaml config.yaml`, anpassen,
+   `docker compose up -d`.
+3. Tests: `cd server && pip install -e .[dev] && pytest`.
+
+## Phasen
+
+1. Bestandsaufnahme: Entities, Hydraulik, einmalig Volumenströme und Spreizung der
+   Heizkreise sowie Aufheizgeschwindigkeit des Puffers durch WP und S9 messen.
+2. HA-Paket (dieses Repo) im Schattenmodus.
+3. Daten sammeln, Lernzyklen erlauben, Modelle kalibrieren.
+4. KI steuert schrittweise: Warmwasser → Pufferladung (WP + Holz-Nachricht) → zuletzt Einzelräume.
+5. Selbstverbesserung: nächtliches Nachtraining, Modellvergleich, Dashboard.

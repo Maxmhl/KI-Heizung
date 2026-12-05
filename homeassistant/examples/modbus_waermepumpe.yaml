@@ -1,0 +1,63 @@
+# Vorlage: Wärmepumpen-Kaskade (2 x 16 kW, Master/Slave) per Modbus RTU.
+# OFFEN: Hersteller/Modell fehlt noch – Registeradressen unten sind PLATZHALTER.
+# Im Master/Slave-Betrieb wird in der Regel nur der Master angesprochen;
+# er verteilt die Leistung auf den Slave.
+modbus:
+  - name: waermepumpe
+    type: serial
+    method: rtu
+    port: /dev/ttyUSB0        # USB-RS485-Adapter
+    baudrate: 9600
+    bytesize: 8
+    parity: N
+    stopbits: 1
+    sensors:
+      - name: "WP Vorlauf ist"
+        slave: 1
+        address: 0            # PLATZHALTER
+        input_type: input
+        unit_of_measurement: "°C"
+        device_class: temperature
+        scale: 0.1
+        precision: 1
+      - name: "WP Leistung elektrisch"
+        slave: 1
+        address: 0            # PLATZHALTER
+        input_type: input
+        unit_of_measurement: "W"
+        device_class: power
+    binary_sensors:
+      - name: "WP läuft"      # -> binary_sensor.wp_laeuft
+        slave: 1
+        address: 0            # PLATZHALTER
+        input_type: coil
+    switches:
+      - name: "WP Freigabe"   # -> switch.wp_freigabe
+        slave: 1
+        address: 0            # PLATZHALTER
+        write_type: holding
+        command_on: 1
+        command_off: 0
+
+# Vorlauf-Soll als number-Entity: number.wp_vorlauf_soll
+# Die Modbus-Integration hat keine number-Plattform, daher input_number + Automation:
+input_number:
+  wp_vorlauf_soll:
+    name: "WP Vorlauf Soll"
+    min: 25
+    max: 60
+    step: 0.5
+    unit_of_measurement: "°C"
+automation:
+  - id: wp_vorlauf_soll_schreiben
+    alias: "WP: Vorlauf-Soll per Modbus schreiben"
+    triggers:
+      - trigger: state
+        entity_id: input_number.wp_vorlauf_soll
+    actions:
+      - action: modbus.write_register
+        data:
+          hub: waermepumpe
+          slave: 1
+          address: 0          # PLATZHALTER
+          value: "{{ (states('input_number.wp_vorlauf_soll') | float * 10) | int }}"

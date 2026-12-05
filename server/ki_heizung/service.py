@@ -1,0 +1,216 @@
+"""KI-Server: MQTT-Anbindung an Home Assistant und Planungsschleife.
+
+Start: ``python -m ki_heizung.service --config config.yaml``
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import aiomqtt
+import yaml
+
+from .buffer import build_stack
+from .dhw import DrawDetector
+from .learning import DhwProfile, Excitation
+from .optimizer import OptimizerConfig
+from .planner import PlannerConfig, PlantSnapshot, current_step, plan
+from .rc_model import HouseHeatModel
+from .tariff import TimeOfUseTariff
+from .weather import fetch_forecast, resample
+
+_LOGGER = logging.getLogger("ki_heizung")
+
+
+def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapshot | None:
+    """Wertet die ``heizung/state``-Nachricht aus dem HA-Paket aus."""
+    bcfg = cfg["buffer"]
+    buf = build_stack(msg.get("puffer") or [], bcfg.get("volume_per_tank_l", 1000), bcfg.get("topology", "series"))
+    if buf is None:
+        _LOGGER.warning("Pufferfühler fehlen, kein Plan")
+        return None
+    dhw = None
+    if cfg["planner"].get("dhw_mode", "speicher") == "speicher" and msg.get("ww"):
+        dhw = build_stack([msg["ww"]], cfg.get("dhw", {}).get("volume_l", 500), "series")
+    now = datetime.fromisoformat(msg["time"])
+    step_min = cfg["optimizer"].get("step_h", 0.25) * 60
+    return PlantSnapshot(
+        now=now,
+        t_out=float(msg.get("outdoor") if msg.get("outdoor") is not None else 5.0),
+        buffer=buf,
+        dhw=dhw,
+        wp_on=bool(msg.get("wp_laeuft")),
+        wp_run_steps=int((msg.get("wp_laufzeit_min") or 0) // step_min),
+        wp_locked_until=_dt(msg.get("wp_gesperrt_bis"), now),
+        wood_burning=bool(msg.get("holz_brennt")),
+        wood_lock=bool(msg.get("holz_sperre")),
+        manual_override_rooms=list(msg.get("manuell_raeume") or []),
+        last_legionella=_dt(msg.get("legionellen_letzte"), now),
+    )
+
+
+def _dt(v: Any, ref: datetime) -> datetime | None:
+    """ISO-Zeit aus HA lesen; Zeiten ohne Zone (input_datetime) bekommen die Zone von ref."""
+    if not v or v in ("unknown", "unavailable", "None"):
+        return None
+    try:
+        t = datetime.fromisoformat(v)
+    except ValueError:
+        return None
+    return t.replace(tzinfo=ref.tzinfo) if t.tzinfo is None else t
+
+
+class Service:
+    def __init__(self, cfg: dict[str, Any]) -> None:
+        self.cfg = cfg
+        self.prefix = cfg["mqtt"].get("prefix", "heizung")
+        self.tariff = TimeOfUseTariff.from_config(cfg["tariff"])
+        self.pcfg = PlannerConfig(**cfg.get("planner", {}))
+        ocfg = dict(cfg.get("optimizer", {}))
+        if "wood_hours" in ocfg:
+            ocfg["wood_hours"] = tuple(ocfg["wood_hours"])
+        self.ocfg = OptimizerConfig(**ocfg)
+        self.house = HouseHeatModel(**cfg.get("house", {}))
+        self.data_dir = Path(cfg.get("data_dir", "data"))
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.dhw_profile = DhwProfile.load(self.data_dir / "dhw_profile.json")
+        self.state: dict[str, Any] | None = None
+        self.weather: list = []
+        self.weather_at: datetime | None = None
+        self.last_plan: dict[str, Any] | None = None
+        self.dhw_events: list[tuple[datetime, float]] = []
+        self.draw_detector = DrawDetector(volume_l=cfg.get("dhw", {}).get("volume_l", 500))
+
+    async def run(self) -> None:
+        m = self.cfg["mqtt"]
+        async with aiomqtt.Client(
+            m["host"], port=m.get("port", 1883), username=m.get("username"), password=m.get("password")
+        ) as client:
+            await client.subscribe(f"{self.prefix}/state")
+            await asyncio.gather(self._listen(client), self._loop(client), self._heartbeat(client))
+
+    async def _listen(self, client: aiomqtt.Client) -> None:
+        async for msg in client.messages:
+            topic = str(msg.topic)
+            try:
+                payload = json.loads(msg.payload)
+            except (ValueError, TypeError):
+                continue
+            if topic == f"{self.prefix}/state":
+                self.state = payload
+                self._log_jsonl("state.jsonl", payload)
+                self._detect_draw(payload)
+
+    def _detect_draw(self, payload: dict[str, Any]) -> None:
+        """Duschen/Zapfungen aus dem Temperaturabfall im WW-Speicher erkennen."""
+        ww = payload.get("ww") or []
+        if len(ww) < 3 or ww[1] is None or ww[-1] is None:
+            return
+        charging = bool(payload.get("wp_laeuft")) and payload.get("wp_modus") == "warmwasser"
+        ev = self.draw_detector.update(datetime.fromisoformat(payload["time"]), ww[1], ww[-1], charging)
+        if ev:
+            self.dhw_events.append((ev.start, ev.energy_kwh))
+            self._log_jsonl("dhw_events.jsonl", {"start": ev.start.isoformat(), "end": ev.end.isoformat(), "kwh": ev.energy_kwh})
+
+    async def _loop(self, client: aiomqtt.Client) -> None:
+        step = timedelta(hours=self.ocfg.step_h)
+        while True:
+            try:
+                await self._plan_once(client)
+            except Exception:  # Planungsfehler dürfen den Dienst nicht beenden
+                _LOGGER.exception("Planung fehlgeschlagen, HA bleibt beim Fallback")
+            # Zwischen den Neuplanungen jede Minute den aktuellen Schritt nachschieben
+            for _ in range(int(step.total_seconds() // 60)):
+                await self._publish_current(client)
+                await asyncio.sleep(60)
+
+    async def _plan_once(self, client: aiomqtt.Client) -> None:
+        if self.state is None:
+            _LOGGER.info("Noch kein Zustand von HA")
+            return
+        snap = snapshot_from_state(self.state, self.cfg)
+        if snap is None:
+            return
+        await self._refresh_weather(snap.now)
+        self._learn_if_new_week(snap.now)
+        dt = timedelta(hours=self.ocfg.step_h)
+        n = int(self.pcfg.horizon_h / self.ocfg.step_h)
+        t_out, solar = resample(self.weather, snap.now, n, dt)
+        full, res = plan(
+            snap,
+            self.tariff,
+            t_out,
+            solar,
+            self.dhw_profile.forecast_kw(snap.now, n, dt),
+            self.house,
+            self.pcfg,
+            self.ocfg,
+            Excitation(**self.cfg.get("excitation", {})),
+        )
+        self.last_plan = full
+        _LOGGER.info("Plan: %s", " | ".join(full["reasons"]))
+        await client.publish(f"{self.prefix}/plan", json.dumps(full), qos=1, retain=False)
+        for note in full["notifications"]:
+            await client.publish(f"{self.prefix}/notify", json.dumps(note), qos=1)
+        await self._publish_current(client)
+
+    def _learn_if_new_week(self, now: datetime) -> None:
+        """Selbstverbesserung: zu Wochenbeginn das Duschprofil mit der Vorwoche nachlernen."""
+        week = now.isocalendar()[:2]
+        if getattr(self, "_week", None) is None:
+            self._week = week
+            return
+        if week != self._week:
+            self.dhw_profile.learn_week(self.dhw_events)
+            self.dhw_profile.save(self.data_dir / "dhw_profile.json")
+            _LOGGER.info("Duschprofil nachgelernt (%d Zapfungen)", len(self.dhw_events))
+            self.dhw_events = []
+            self._week = week
+
+    async def _publish_current(self, client: aiomqtt.Client) -> None:
+        if not self.last_plan:
+            return
+        now = datetime.now().astimezone()
+        step = current_step(self.last_plan, now)
+        if step:
+            await client.publish(f"{self.prefix}/plan/aktuell", json.dumps(step), qos=1, retain=True)
+
+    async def _heartbeat(self, client: aiomqtt.Client) -> None:
+        while True:
+            await client.publish(
+                f"{self.prefix}/heartbeat",
+                json.dumps({"time": datetime.now().astimezone().isoformat(), "model": self.pcfg.model_version}),
+            )
+            await asyncio.sleep(60)
+
+    async def _refresh_weather(self, now: datetime) -> None:
+        if self.weather_at and now - self.weather_at < timedelta(hours=1):
+            return
+        loc = self.cfg["location"]
+        try:
+            self.weather = await fetch_forecast(loc["lat"], loc["lon"])
+            self.weather_at = now
+        except Exception:
+            _LOGGER.warning("Wetterabruf fehlgeschlagen, nutze letzte Vorhersage", exc_info=True)
+
+    def _log_jsonl(self, name: str, payload: dict[str, Any]) -> None:
+        with (self.data_dir / name).open("a") as f:
+            f.write(json.dumps(payload) + "\n")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default="config.yaml")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    cfg = yaml.safe_load(Path(args.config).read_text())
+    asyncio.run(Service(cfg).run())
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,555 @@
+# =============================================================================
+# KI-Heizung – Home-Assistant-Paket (Phase 2, nur Bordmittel)
+#
+# Einbinden in configuration.yaml:
+#   homeassistant:
+#     packages: !include_dir_named packages
+#
+# Diese Datei enthält:
+#   * Schalter/Grenzwerte (input_boolean, input_number, input_datetime)
+#   * Puffer-Kennzahlen: Gesamtenergie, Hochtemperatur-Reserve, freie Kapazität
+#   * Empfang des KI-Fahrplans per MQTT mit valid_until-Prüfung
+#   * Sicherheitsschicht als Automationen (Notkühlung, Übertemperatur,
+#     Holz-Sperre, Frostschutz, Heizstab-Schutz)
+#   * Ausführung: KI-Plan oder Regel-Fallback
+#   * Rückmeldung des Anlagenzustands inkl. Sperren an den KI-Server
+#
+# PLATZHALTER – vor dem Einsatz durch deine echten Entity-IDs ersetzen:
+#   sensor.puffer1_oben/_mitte/_unten … sensor.puffer3_unten  (9 Fühler)
+#   sensor.ww_oben/_mitte/_unten                             (WW-Speicher)
+#   sensor.aussentemperatur
+#   switch.wp_freigabe            Freigabe der WP-Kaskade (Master, Modbus)
+#   number.wp_vorlauf_soll        Vorlauf-Soll der Kaskade (Modbus)
+#   number.wp_ww_soll             WW-Soll (Modbus, falls vorhanden)
+#   binary_sensor.wp_laeuft       Verdichter läuft
+#   switch.heizstab               nur hart an/aus
+#   switch.heizkreis1_pumpe … switch.heizkreis3_pumpe
+#   sensor.froeling_s9_status     Status des Holzkessels (falls in HA)
+#   group.ki_heizung_raeume_temp  Gruppe aller Raumtemperatur-Sensoren
+#   group.ki_heizung_lernraeume   Thermostate, die für Lernzyklen genutzt werden dürfen
+#   notify.mobile_app_handy       Benachrichtigungsdienst
+# =============================================================================
+
+input_boolean:
+  ki_heizung_aktiv:
+    name: "KI-Heizung aktiv"
+    icon: mdi:brain
+  ki_heizung_schattenmodus:
+    name: "KI-Heizung Schattenmodus (nur beobachten)"
+    initial: true
+    icon: mdi:eye
+  ki_heizung_lernzyklen:
+    name: "KI-Heizung Lernzyklen erlauben"
+    icon: mdi:school
+  ki_heizung_ich_heize_an:
+    name: "Ich heize gleich an (Holz)"
+    icon: mdi:fireplace
+
+input_number:
+  ki_heizung_puffer_max:
+    name: "Puffer max. (WP und Heizstab aus)"
+    min: 60
+    max: 90
+    step: 1
+    initial: 85
+    unit_of_measurement: "°C"
+  ki_heizung_notkuehlung:
+    name: "Puffer Notkühlung ab"
+    min: 80
+    max: 95
+    step: 1
+    initial: 88
+    unit_of_measurement: "°C"
+  ki_heizung_heizstab_max:
+    name: "Heizstab nur unter"
+    min: 50
+    max: 85
+    step: 1
+    initial: 80
+    unit_of_measurement: "°C"
+  ki_heizung_frost_raum:
+    name: "Frostschutz Raum"
+    min: 5
+    max: 16
+    step: 0.5
+    initial: 12
+    unit_of_measurement: "°C"
+  ki_heizung_frost_puffer:
+    name: "Frostschutz Puffer unten"
+    min: 3
+    max: 20
+    step: 1
+    initial: 8
+    unit_of_measurement: "°C"
+  ki_heizung_wp_vorlauf_max:
+    name: "WP Vorlauf max."
+    min: 35
+    max: 65
+    step: 1
+    initial: 55
+    unit_of_measurement: "°C"
+  ki_heizung_holz_sperre_h:
+    name: "WP-Sperre nach 'Ich heize an'"
+    min: 1
+    max: 8
+    step: 0.5
+    initial: 4
+    unit_of_measurement: "h"
+
+input_datetime:
+  ki_heizung_legionellen_letzte:
+    name: "Letzter Legionellenschutz (WW >= 60 °C)"
+    has_date: true
+    has_time: true
+
+mqtt:
+  sensor:
+    - name: "KI-Heizung Plan aktuell"
+      unique_id: ki_heizung_plan_aktuell
+      state_topic: "heizung/plan/aktuell"
+      value_template: "{{ value_json.valid_until }}"
+      json_attributes_topic: "heizung/plan/aktuell"
+      device_class: timestamp
+    - name: "KI-Heizung Server Lebenszeichen"
+      unique_id: ki_heizung_heartbeat
+      state_topic: "heizung/heartbeat"
+      value_template: "{{ value_json.time }}"
+      device_class: timestamp
+
+template:
+  - sensor:
+      - name: "KI-Heizung Puffer oben"
+        unique_id: ki_heizung_puffer_oben
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: >
+          {{ [states('sensor.puffer1_oben'), states('sensor.puffer2_oben'), states('sensor.puffer3_oben')]
+             | select('is_number') | map('float') | max }}
+        availability: >
+          {{ [states('sensor.puffer1_oben'), states('sensor.puffer2_oben'), states('sensor.puffer3_oben')]
+             | select('is_number') | list | count > 0 }}
+
+      - name: "KI-Heizung Puffer unten"
+        unique_id: ki_heizung_puffer_unten
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: >
+          {{ [states('sensor.puffer1_unten'), states('sensor.puffer2_unten'), states('sensor.puffer3_unten')]
+             | select('is_number') | map('float') | min }}
+        availability: >
+          {{ [states('sensor.puffer1_unten'), states('sensor.puffer2_unten'), states('sensor.puffer3_unten')]
+             | select('is_number') | list | count > 0 }}
+
+      # Heizkurve als Mindest-Vorlauf (Fallback und Referenz für die Reserve)
+      - name: "KI-Heizung Vorlauf-Bedarf"
+        unique_id: ki_heizung_vorlauf_bedarf
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: >
+          {% set ta = states('sensor.aussentemperatur') | float(5) %}
+          {{ ([30 + 0.8 * ([20 - ta, 0] | max), 55] | min) | round(1) }}
+
+      # Gesamtenergie über Rücklauf (30 °C), 9 Schichten à 333 l
+      - name: "KI-Heizung Puffer Energie"
+        unique_id: ki_heizung_puffer_energie
+        unit_of_measurement: "kWh"
+        state: >
+          {% set ids = ['sensor.puffer1_oben','sensor.puffer1_mitte','sensor.puffer1_unten',
+                        'sensor.puffer2_oben','sensor.puffer2_mitte','sensor.puffer2_unten',
+                        'sensor.puffer3_oben','sensor.puffer3_mitte','sensor.puffer3_unten'] %}
+          {% set ns = namespace(e=0) %}
+          {% for id in ids %}{% set ns.e = ns.e + ([states(id) | float(0) - 30, 0] | max) %}{% endfor %}
+          {{ (ns.e * 1000 / 3 * 4.186 / 3600) | round(1) }}
+        availability: >
+          {{ ['sensor.puffer1_oben','sensor.puffer1_mitte','sensor.puffer1_unten',
+              'sensor.puffer2_oben','sensor.puffer2_mitte','sensor.puffer2_unten',
+              'sensor.puffer3_oben','sensor.puffer3_mitte','sensor.puffer3_unten']
+             | map('states') | select('is_number') | list | count == 9 }}
+
+      # Hochtemperatur-Reserve: nur Schichten, die den aktuellen Vorlauf-Bedarf liefern können
+      - name: "KI-Heizung Puffer Reserve"
+        unique_id: ki_heizung_puffer_reserve
+        unit_of_measurement: "kWh"
+        state: >
+          {% set need = states('sensor.ki_heizung_vorlauf_bedarf') | float(45) %}
+          {% set ids = ['sensor.puffer1_oben','sensor.puffer1_mitte','sensor.puffer1_unten',
+                        'sensor.puffer2_oben','sensor.puffer2_mitte','sensor.puffer2_unten',
+                        'sensor.puffer3_oben','sensor.puffer3_mitte','sensor.puffer3_unten'] %}
+          {% set ns = namespace(e=0) %}
+          {% for id in ids %}
+            {% set t = states(id) | float(0) %}
+            {% if t >= need %}{% set ns.e = ns.e + (t - 30) %}{% endif %}
+          {% endfor %}
+          {{ (ns.e * 1000 / 3 * 4.186 / 3600) | round(1) }}
+
+      # Freie Kapazität bis Heizstab-Max: muss für einen Holz-Abbrand (30 bis 70 kWh) reichen
+      - name: "KI-Heizung Puffer frei"
+        unique_id: ki_heizung_puffer_frei
+        unit_of_measurement: "kWh"
+        state: >
+          {% set tmax = states('input_number.ki_heizung_heizstab_max') | float(80) %}
+          {% set ids = ['sensor.puffer1_oben','sensor.puffer1_mitte','sensor.puffer1_unten',
+                        'sensor.puffer2_oben','sensor.puffer2_mitte','sensor.puffer2_unten',
+                        'sensor.puffer3_oben','sensor.puffer3_mitte','sensor.puffer3_unten'] %}
+          {% set ns = namespace(e=0) %}
+          {% for id in ids %}{% set ns.e = ns.e + ([tmax - states(id) | float(tmax), 0] | max) %}{% endfor %}
+          {{ (ns.e * 1000 / 3 * 4.186 / 3600) | round(1) }}
+
+      - name: "KI-Heizung Modus"
+        unique_id: ki_heizung_modus
+        state: >
+          {% if is_state('input_boolean.ki_heizung_aktiv', 'off') %}aus
+          {% elif is_state('input_boolean.ki_heizung_schattenmodus', 'on') %}schatten
+          {% elif is_state('binary_sensor.ki_heizung_plan_gueltig', 'on') %}ki
+          {% else %}fallback{% endif %}
+
+  - binary_sensor:
+      # Plan gilt nur bis valid_until – eine veraltete (retained) Nachricht wird ignoriert
+      - name: "KI-Heizung Plan gültig"
+        unique_id: ki_heizung_plan_gueltig
+        state: >
+          {% set vu = states('sensor.ki_heizung_plan_aktuell') %}
+          {{ vu not in ['unknown', 'unavailable'] and now() < as_datetime(vu) }}
+
+      - name: "KI-Heizung Holz-Sperre"
+        unique_id: ki_heizung_holz_sperre
+        state: >
+          {{ is_state('input_boolean.ki_heizung_ich_heize_an', 'on')
+             or states('sensor.froeling_s9_status') in ['Vorbereitung', 'Anheizen', 'Heizen'] }}
+
+      - name: "KI-Heizung Übertemperatur"
+        unique_id: ki_heizung_uebertemperatur
+        state: >
+          {{ states('sensor.ki_heizung_puffer_oben') | float(0)
+             >= states('input_number.ki_heizung_puffer_max') | float(85) }}
+
+automation:
+  # ---------------------------------------------------------------- Sicherheit
+  - id: ki_heizung_notkuehlung
+    alias: "KI-Heizung: Notkühlung Puffer"
+    mode: single
+    triggers:
+      - trigger: template
+        value_template: >
+          {{ states('sensor.ki_heizung_puffer_oben') | float(0)
+             >= states('input_number.ki_heizung_notkuehlung') | float(88) }}
+    actions:
+      - action: switch.turn_off
+        target:
+          entity_id: [switch.heizstab, switch.wp_freigabe]
+      - action: switch.turn_on
+        target:
+          entity_id: [switch.heizkreis1_pumpe, switch.heizkreis2_pumpe, switch.heizkreis3_pumpe]
+      - action: climate.set_temperature
+        target:
+          entity_id: all
+        data:
+          temperature: 26
+      - action: notify.mobile_app_handy
+        data:
+          title: "Heizung: Notkühlung"
+          message: >
+            Puffer oben {{ states('sensor.ki_heizung_puffer_oben') }} °C. Alle Heizkreise offen,
+            WP und Heizstab aus.
+
+  - id: ki_heizung_uebertemperatur
+    alias: "KI-Heizung: Übertemperatur sperrt WP und Heizstab"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.ki_heizung_uebertemperatur
+        to: "on"
+      - trigger: state
+        entity_id: [switch.wp_freigabe, switch.heizstab]
+        to: "on"
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.ki_heizung_uebertemperatur
+        state: "on"
+    actions:
+      - action: switch.turn_off
+        target:
+          entity_id: [switch.heizstab, switch.wp_freigabe]
+
+  - id: ki_heizung_heizstab_schutz
+    alias: "KI-Heizung: Heizstab nur unter Grenze"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: switch.heizstab
+        to: "on"
+      - trigger: template
+        value_template: >
+          {{ states('sensor.ki_heizung_puffer_oben') | float(0)
+             >= states('input_number.ki_heizung_heizstab_max') | float(80) }}
+    conditions:
+      - condition: state
+        entity_id: switch.heizstab
+        state: "on"
+      - condition: template
+        value_template: >
+          {{ states('sensor.ki_heizung_puffer_oben') | float(999)
+             >= states('input_number.ki_heizung_heizstab_max') | float(80) }}
+    actions:
+      - action: switch.turn_off
+        target:
+          entity_id: switch.heizstab
+
+  - id: ki_heizung_holz_sperre
+    alias: "KI-Heizung: Holz-Sperre hält Puffer frei"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.ki_heizung_holz_sperre
+        to: "on"
+      - trigger: state
+        entity_id: switch.wp_freigabe
+        to: "on"
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.ki_heizung_holz_sperre
+        state: "on"
+    actions:
+      - action: switch.turn_off
+        target:
+          entity_id: [switch.wp_freigabe, switch.heizstab]
+
+  - id: ki_heizung_holz_sperre_ende
+    alias: "KI-Heizung: 'Ich heize an' nach Ablauf zurücksetzen"
+    triggers:
+      - trigger: state
+        entity_id: input_boolean.ki_heizung_ich_heize_an
+        to: "on"
+        for:
+          hours: "{{ states('input_number.ki_heizung_holz_sperre_h') | float(4) }}"
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.ki_heizung_ich_heize_an
+
+  - id: ki_heizung_frostschutz
+    alias: "KI-Heizung: Frostschutz"
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: "/5"
+    conditions:
+      - condition: template
+        value_template: >
+          {% set temps = expand('group.ki_heizung_raeume_temp') | map(attribute='state')
+                         | select('is_number') | map('float') | list %}
+          {% set raum_min = temps | min if temps | count > 0 else 99 %}
+          {{ raum_min < states('input_number.ki_heizung_frost_raum') | float(12)
+             or states('sensor.ki_heizung_puffer_unten') | float(99)
+                < states('input_number.ki_heizung_frost_puffer') | float(8) }}
+    actions:
+      - action: switch.turn_on
+        target:
+          entity_id: [switch.heizkreis1_pumpe, switch.heizkreis2_pumpe, switch.heizkreis3_pumpe]
+      - if:
+          - condition: state
+            entity_id: binary_sensor.ki_heizung_uebertemperatur
+            state: "off"
+          - condition: state
+            entity_id: binary_sensor.ki_heizung_holz_sperre
+            state: "off"
+        then:
+          - action: switch.turn_on
+            target:
+              entity_id: switch.wp_freigabe
+
+  - id: ki_heizung_legionellen_merker
+    alias: "KI-Heizung: Legionellenschutz erreicht"
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.ww_oben
+        above: 59.9
+    actions:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.ki_heizung_legionellen_letzte
+        data:
+          timestamp: "{{ now().timestamp() }}"
+
+  # ---------------------------------------------------------------- Ausführung
+  - id: ki_heizung_ausfuehren
+    alias: "KI-Heizung: Plan oder Fallback ausführen"
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+    conditions:
+      - condition: state
+        entity_id: input_boolean.ki_heizung_aktiv
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.ki_heizung_schattenmodus
+        state: "off"
+    variables:
+      gesperrt: >
+        {{ is_state('binary_sensor.ki_heizung_holz_sperre', 'on')
+           or is_state('binary_sensor.ki_heizung_uebertemperatur', 'on') }}
+      vorlauf_max: "{{ states('input_number.ki_heizung_wp_vorlauf_max') | float(55) }}"
+      bedarf: "{{ states('sensor.ki_heizung_vorlauf_bedarf') | float(40) }}"
+      oben: "{{ states('sensor.ki_heizung_puffer_oben') | float(0) }}"
+      heizen: "{{ states('sensor.aussentemperatur') | float(5) < 16 }}"
+    actions:
+      - choose:
+          # 1) Gültiger KI-Plan
+          - conditions:
+              - condition: state
+                entity_id: binary_sensor.ki_heizung_plan_gueltig
+                state: "on"
+            sequence:
+              - variables:
+                  plan_wp: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'wp_enable') == true }}"
+                  plan_stab: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'heater_rod') == true }}"
+                  soll: >
+                    {{ [state_attr('sensor.ki_heizung_plan_aktuell', 'wp_flow_setpoint') | float(bedarf),
+                        vorlauf_max] | min }}
+              - action: "switch.turn_{{ 'on' if (plan_wp and not gesperrt) else 'off' }}"
+                target:
+                  entity_id: switch.wp_freigabe
+              - if:
+                  - condition: template
+                    value_template: "{{ (states('number.wp_vorlauf_soll') | float(0) - soll) | abs >= 0.5 }}"
+                then:
+                  - action: number.set_value
+                    target:
+                      entity_id: number.wp_vorlauf_soll
+                    data:
+                      value: "{{ soll }}"
+              - action: "switch.turn_{{ 'on' if (plan_stab and not gesperrt
+                          and oben < states('input_number.ki_heizung_heizstab_max') | float(80)) else 'off' }}"
+                target:
+                  entity_id: switch.heizstab
+              - action: "switch.turn_{{ 'on' if heizen else 'off' }}"
+                target:
+                  entity_id: [switch.heizkreis1_pumpe, switch.heizkreis2_pumpe, switch.heizkreis3_pumpe]
+        # 2) Fallback: Heizkurve + Puffer mit Hysterese, kein Heizstab
+        default:
+          - action: >
+              {% if gesperrt %}switch.turn_off
+              {% elif oben < bedarf %}switch.turn_on
+              {% elif oben >= bedarf + 8 %}switch.turn_off
+              {% elif is_state('switch.wp_freigabe', 'on') %}switch.turn_on
+              {% else %}switch.turn_off{% endif %}
+            target:
+              entity_id: switch.wp_freigabe
+          - if:
+              - condition: template
+                value_template: >
+                  {{ (states('number.wp_vorlauf_soll') | float(0) - ([bedarf + 8, vorlauf_max] | min)) | abs >= 0.5 }}
+            then:
+              - action: number.set_value
+                target:
+                  entity_id: number.wp_vorlauf_soll
+                data:
+                  value: "{{ [bedarf + 8, vorlauf_max] | min }}"
+          - action: switch.turn_off
+            target:
+              entity_id: switch.heizstab
+          - action: "switch.turn_{{ 'on' if heizen else 'off' }}"
+            target:
+              entity_id: [switch.heizkreis1_pumpe, switch.heizkreis2_pumpe, switch.heizkreis3_pumpe]
+
+  # Lernzyklen: kleine Sollwert-Änderungen, damit das Modell die Trägheit lernt
+  - id: ki_heizung_lernzyklen
+    alias: "KI-Heizung: Lernzyklus anwenden"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.ki_heizung_plan_aktuell
+        attribute: lern_offset_k
+    conditions:
+      - condition: state
+        entity_id: input_boolean.ki_heizung_lernzyklen
+        state: "on"
+      - condition: state
+        entity_id: binary_sensor.ki_heizung_plan_gueltig
+        state: "on"
+    actions:
+      - action: climate.set_temperature
+        target:
+          entity_id: "{{ expand('group.ki_heizung_lernraeume') | map(attribute='entity_id') | list }}"
+        data:
+          temperature: "{{ 21 + state_attr('sensor.ki_heizung_plan_aktuell', 'lern_offset_k') | float(0) }}"
+
+  # ------------------------------------------------------------ Holz-Nachricht
+  - id: ki_heizung_ofen_nachricht
+    alias: "KI-Heizung: Ofen anheizen (Nachricht)"
+    triggers:
+      - trigger: mqtt
+        topic: "heizung/notify"
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.payload_json.kind == 'ofen_anheizen' }}"
+    actions:
+      - action: notify.mobile_app_handy
+        data:
+          title: "Holzofen anheizen"
+          message: "{{ trigger.payload_json.message }}"
+          data:
+            tag: ki_heizung_ofen
+            actions:
+              - action: KI_HEIZUNG_ICH_HEIZE_AN
+                title: "Ich heize gleich an"
+
+  - id: ki_heizung_ofen_quittung
+    alias: "KI-Heizung: 'Ich heize gleich an' aus der Nachricht"
+    triggers:
+      - trigger: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: KI_HEIZUNG_ICH_HEIZE_AN
+    actions:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.ki_heizung_ich_heize_an
+
+  # ------------------------------------------------------ Zustand an den Server
+  - id: ki_heizung_zustand_senden
+    alias: "KI-Heizung: Zustand an KI-Server"
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+    actions:
+      - action: mqtt.publish
+        data:
+          topic: "heizung/state"
+          payload: >
+            {% set n = namespace(p=[], r=[]) %}
+            {% for i in [1, 2, 3] %}
+              {% set n.p = n.p + [[ states('sensor.puffer' ~ i ~ '_oben') | float(none),
+                                    states('sensor.puffer' ~ i ~ '_mitte') | float(none),
+                                    states('sensor.puffer' ~ i ~ '_unten') | float(none) ]] %}
+            {% endfor %}
+            {% set n.r = [] %}
+            {% for r in expand('group.ki_heizung_raeume_temp') %}
+              {% set n.r = n.r + [[r.entity_id, r.state | float(none)]] %}
+            {% endfor %}
+            {% set wp_an = is_state('binary_sensor.wp_laeuft', 'on') %}
+            {% set holz = is_state('binary_sensor.ki_heizung_holz_sperre', 'on') %}
+            {% set sperre_bis = (states.input_boolean.ki_heizung_ich_heize_an.last_changed
+                 + timedelta(hours=states('input_number.ki_heizung_holz_sperre_h') | float(4))).isoformat()
+                 if is_state('input_boolean.ki_heizung_ich_heize_an', 'on') else none %}
+            {{ {
+              'time': now().isoformat(),
+              'outdoor': states('sensor.aussentemperatur') | float(none),
+              'puffer': n.p,
+              'ww': [states('sensor.ww_oben') | float(none), states('sensor.ww_mitte') | float(none),
+                     states('sensor.ww_unten') | float(none)],
+              'wp_laeuft': wp_an,
+              'wp_modus': state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode'),
+              'wp_laufzeit_min': ((now() - states.binary_sensor.wp_laeuft.last_changed).total_seconds() / 60)
+                                 | round(0) if wp_an else 0,
+              'wp_gesperrt_bis': sperre_bis,
+              'holz_sperre': holz,
+              'holz_brennt': states('sensor.froeling_s9_status') in ['Anheizen', 'Heizen'],
+              'uebertemperatur': is_state('binary_sensor.ki_heizung_uebertemperatur', 'on'),
+              'heizstab': is_state('switch.heizstab', 'on'),
+              'legionellen_letzte': states('input_datetime.ki_heizung_legionellen_letzte'),
+              'modus': states('sensor.ki_heizung_modus'),
+              'raeume': n.r
+            } | to_json }}
