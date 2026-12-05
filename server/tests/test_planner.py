@@ -21,12 +21,12 @@ def _snap(**kw):
     return PlantSnapshot(**base)
 
 
-def _run(snap, **ocfg):
+def _run(snap, pcfg=None, **ocfg):
     tariff = TimeOfUseTariff.from_config(
         {"base_price_ct": 32, "windows": [{"start": "02:00", "end": "06:00", "price_ct": 22}]}
     )
     return plan(snap, tariff, [2.0] * 8, [0.0] * 8, [0.5] * 192, HouseHeatModel(),
-                PlannerConfig(horizon_h=24), OptimizerConfig(**ocfg))
+                pcfg or PlannerConfig(horizon_h=24), OptimizerConfig(**ocfg))
 
 
 def test_plan_has_valid_until_and_current_step():
@@ -39,7 +39,13 @@ def test_plan_has_valid_until_and_current_step():
 
 
 def test_legionella_lift_uses_heater_rod_in_cheap_hours():
-    full, res = _run(_snap(last_legionella=None), rod_kw=6.0, rod_target="dhw")
+    full, res = _run(_snap(last_legionella=None), PlannerConfig(horizon_h=24, dhw_mode="speicher"),
+                     rod_kw=6.0, rod_target="dhw")
     rod_steps = [s for s in full["steps"] if s["heater_rod"]]
     assert rod_steps and all(s["dhw_target"] == 60 for s in rod_steps)
     assert all(s["price_ct"] == 22 for s in rod_steps)
+
+
+def test_brauchwasser_buffer_has_no_legionella_lift():
+    full, _ = _run(_snap(last_legionella=None), rod_kw=2.0, rod_target="dhw")
+    assert all(s["dhw_target"] < 60 for s in full["steps"])

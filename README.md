@@ -1,8 +1,8 @@
 # KI-Heizung
 
 Selbstlernende Heizungssteuerung für Home Assistant: zwei Newntide R290 (2 × 16 kW,
-Master/Slave, Modbus RTU), 3 × 1000-l-Puffer in Reihe, Frischwasserstation mit 2-kW-Heizstab
-(nur an/aus), 3 Heizkreise und ein Fröling S9 (Holz, nur per Benachrichtigung "Ofen anheizen").
+Master/Slave, Modbus RTU), 3 × 1000-l-Puffer in Reihe, Brauchwasser-Puffer (2 Fühler, 2-kW-Heizstab) für die Frischwasserstation
+(Heizstab nur an/aus), 3 Heizkreise und ein Fröling S9 (Holz, nur per Benachrichtigung "Ofen anheizen").
 Stromtarif: Octopus Wärmepumpentarif, 02–06 und 12–16 Uhr je 18 ct/kWh.
 
 Architektur und Plan: [Planungsdokument](https://claude.ai/artifact/1M3YcxQZ6GZtU68UyAQvCN)

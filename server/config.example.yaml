@@ -22,24 +22,24 @@ buffer:
   topology: series          # Puffer in Reihe (P1 oben = heißester Punkt)
 
 dhw:
-  volume_l: 0               # Frischwasserstation: kein Trinkwasserspeicher
+  volume_l: 800             # OFFEN: Größe des Brauchwasser-Puffers (versorgt die Frischwasserstation)
 
-# Duscherkennung an der Frischwasserstation (Fühler oben/unten, kein Durchfluss)
-friwa_detector:
-  start_spread_k: 12.0      # Spreizung oben-unten, ab der gezapft wird
-  end_spread_k: 6.0
-  drop_k_per_min: 3.0       # oder: unterer Fühler fällt so schnell
-  draw_kw: 17.0             # geschätzte Zapfleistung (Dusche ~8 l/min x 30 K)
+# Duscherkennung am Brauchwasser-Puffer (Fühler oben/unten, kein Durchfluss)
+draw_detector:
+  drop_k_per_min: 0.4       # unterer Fühler fällt schneller als das -> Zapfung
+  quiet_min: 4              # so lange kein Abfall mehr -> Zapfung vorbei
+  min_duration_min: 3       # kürzer = Händewaschen, länger = Dusche
 
 planner:
   horizon_h: 48
   t_return: 30.0
-  t_required_flow: 50.0     # FriWa braucht ~50 °C oben im Puffer für 45 °C Zapftemperatur
+  t_required_flow: 40.0
   buffer_t_max: 80.0
   buffer_reserve_min_kwh: 15.0
-  dhw_mode: friwa           # Warmwasser kommt über die Frischwasserstation aus dem Puffer
-  dhw_t_wp_max: 52.0
-  dhw_t_min: 45.0
+  dhw_mode: brauchwasser    # eigener Heizwasser-Puffer für die Frischwasserstation, keine Legionellen
+  dhw_t_cold: 20.0
+  dhw_t_wp_max: 55.0        # WP lädt den Brauchwasser-Puffer bis hier
+  dhw_t_min: 48.0           # Station braucht ~50 °C oben für 45 °C Zapftemperatur
   t_room_target: 21.0
 
 optimizer:
@@ -48,8 +48,8 @@ optimizer:
   wp_min_kw: 5.0            # Annahme: kleinste stabile Leistung der Kaskade
   wp_min_run_steps: 2
   start_penalty_ct: 5.0
-  rod_kw: 2.0               # Heizstab 2 kW in der Frischwasserstation
-  rod_target: buffer        # wirkt (wie die FriWa) auf die Puffer-Energie
+  rod_kw: 2.0               # Heizstab 2 kW im Brauchwasser-Puffer
+  rod_target: dhw
   wood_enabled: true
   wood_burn_kwh: 50.0
   wood_burn_h: 4.0

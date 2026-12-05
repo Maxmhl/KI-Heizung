@@ -16,7 +16,7 @@ import aiomqtt
 import yaml
 
 from .buffer import build_stack
-from .dhw import FriwaDrawDetector
+from .dhw import BufferDrawDetector
 from .learning import DhwProfile, Excitation
 from .optimizer import OptimizerConfig
 from .planner import PlannerConfig, PlantSnapshot, current_step, plan
@@ -35,7 +35,7 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
         _LOGGER.warning("Pufferfühler fehlen, kein Plan")
         return None
     dhw = None
-    if cfg["planner"].get("dhw_mode", "speicher") == "speicher" and msg.get("ww"):
+    if cfg["planner"].get("dhw_mode", "brauchwasser") in ("speicher", "brauchwasser") and msg.get("ww"):
         dhw = build_stack([msg["ww"]], cfg.get("dhw", {}).get("volume_l", 500), "series")
     now = datetime.fromisoformat(msg["time"])
     step_min = cfg["optimizer"].get("step_h", 0.25) * 60
@@ -84,7 +84,13 @@ class Service:
         self.weather_at: datetime | None = None
         self.last_plan: dict[str, Any] | None = None
         self.dhw_events: list[tuple[datetime, float]] = []
-        self.draw_detector = FriwaDrawDetector(**cfg.get("friwa_detector", {}))
+        dd = cfg.get("draw_detector", {})
+        self.draw_detector = BufferDrawDetector(
+            volume_l=cfg.get("dhw", {}).get("volume_l", 800),
+            drop_k_per_min=dd.get("drop_k_per_min", 0.4),
+            quiet=timedelta(minutes=dd.get("quiet_min", 4)),
+            min_duration=timedelta(minutes=dd.get("min_duration_min", 3)),
+        )
 
     async def run(self) -> None:
         m = self.cfg["mqtt"]
@@ -107,11 +113,14 @@ class Service:
                 self._detect_draw(payload)
 
     def _detect_draw(self, payload: dict[str, Any]) -> None:
-        """Duschen/Zapfungen aus den zwei Fühlern der Frischwasserstation erkennen."""
-        fw = payload.get("friwa") or []
-        if len(fw) < 2 or fw[0] is None or fw[1] is None:
+        """Duschen/Zapfungen aus der Abkühlung des Brauchwasser-Puffers erkennen."""
+        ww = payload.get("ww") or []
+        if len(ww) < 2 or ww[0] is None or ww[-1] is None:
             return
-        ev = self.draw_detector.update(datetime.fromisoformat(payload["time"]), fw[0], fw[1])
+        charging = bool(payload.get("heizstab")) or (
+            bool(payload.get("wp_laeuft")) and payload.get("wp_modus") == "warmwasser"
+        )
+        ev = self.draw_detector.update(datetime.fromisoformat(payload["time"]), ww[0], ww[-1], charging)
         if ev:
             self.dhw_events.append((ev.start, ev.energy_kwh))
             self._log_jsonl(

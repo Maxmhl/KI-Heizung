@@ -51,7 +51,10 @@ class PlannerConfig:
     t_required_flow: float = 40.0  # °C, Vorlauf Heizkreise (wird aus dem Modell überschrieben)
     buffer_t_max: float = 80.0  # °C, bis hier darf geplant werden
     buffer_reserve_min_kwh: float = 15.0
-    dhw_mode: str = "speicher"  # "speicher" oder "friwa"
+    # "brauchwasser": Heizwasser-Puffer, der die Frischwasserstation versorgt (keine Legionellen)
+    # "speicher": Trinkwasserspeicher (Legionellenschutz nötig)
+    # "friwa": Station hängt direkt am Heizungspuffer
+    dhw_mode: str = "brauchwasser"
     dhw_t_cold: float = 12.0
     dhw_t_wp_max: float = 52.0  # WP lädt WW höchstens bis hier (Effizienz)
     dhw_t_min: float = 45.0
@@ -89,7 +92,7 @@ def plan(
     e0 = buf.total_kwh(pcfg.t_return)
     e_cap = _energy(buf.volume_l, pcfg.buffer_t_max, pcfg.t_return)
 
-    has_dhw = pcfg.dhw_mode == "speicher" and snap.dhw is not None
+    has_dhw = pcfg.dhw_mode in ("speicher", "brauchwasser") and snap.dhw is not None
     if not has_dhw:
         # Frischwasserstation: Warmwasser kommt direkt aus dem Puffer
         heat = [h + d for h, d in zip(heat, dhw_kw)]
@@ -120,7 +123,7 @@ def plan(
         due = snap.last_legionella is None or (
             snap.now - snap.last_legionella >= timedelta(days=pcfg.legionella_interval_days)
         )
-        if due and ocfg.rod_kw > 0 and ocfg.rod_target == "dhw":
+        if pcfg.dhw_mode == "speicher" and due and ocfg.rod_kw > 0 and ocfg.rod_target == "dhw":
             # Letzter Hub 52 -> 60 °C mit dem Heizstab in der billigsten Zeit
             lift_kwh = _energy(v, pcfg.legionella_temp, pcfg.dhw_t_wp_max)
             k = max(1, math.ceil(lift_kwh / (ocfg.rod_kw * ocfg.step_h)))

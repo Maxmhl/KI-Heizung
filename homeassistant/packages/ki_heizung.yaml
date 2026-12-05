@@ -16,12 +16,13 @@
 #
 # PLATZHALTER – vor dem Einsatz durch deine echten Entity-IDs ersetzen:
 #   sensor.puffer1_oben/_mitte/_unten … sensor.puffer3_unten  (9 Fühler)
-#   sensor.friwa_oben, sensor.friwa_unten  Fühler der Frischwasserstation (Duscherkennung)
-#   sensor.ww_oben/_mitte/_unten   (optional; bei Frischwasserstation nicht nötig)
+#   sensor.brauchwasser_oben, sensor.brauchwasser_unten
+#                                 Fühler im Brauchwasser-Puffer, der die Frischwasserstation
+#                                 versorgt (Duscherkennung, Ladezustand Warmwasser)
 #   sensor.aussentemperatur
 #   switch.wp_freigabe, number.wp_vorlauf_soll, binary_sensor.wp_laeuft
 #                                 kommen aus examples/modbus_waermepumpe.yaml (Newntide R290)
-#   switch.heizstab               2 kW in der Frischwasserstation, nur hart an/aus
+#   switch.heizstab               2 kW im Brauchwasser-Puffer, nur hart an/aus
 #   switch.heizkreis1_pumpe … switch.heizkreis3_pumpe
 #   sensor.froeling_s9_status     Status des Holzkessels (falls in HA)
 #   group.ki_heizung_raeume_temp  Gruppe aller Raumtemperatur-Sensoren
@@ -94,12 +95,6 @@ input_number:
     step: 0.5
     initial: 4
     unit_of_measurement: "h"
-
-input_datetime:
-  ki_heizung_legionellen_letzte:
-    name: "Letzter Legionellenschutz (WW >= 60 °C)"
-    has_date: true
-    has_time: true
 
 mqtt:
   sensor:
@@ -357,19 +352,6 @@ automation:
             target:
               entity_id: switch.wp_freigabe
 
-  - id: ki_heizung_legionellen_merker
-    alias: "KI-Heizung: Legionellenschutz erreicht"
-    triggers:
-      - trigger: numeric_state
-        entity_id: sensor.ww_oben
-        above: 59.9
-    actions:
-      - action: input_datetime.set_datetime
-        target:
-          entity_id: input_datetime.ki_heizung_legionellen_letzte
-        data:
-          timestamp: "{{ now().timestamp() }}"
-
   # ---------------------------------------------------------------- Ausführung
   - id: ki_heizung_ausfuehren
     alias: "KI-Heizung: Plan oder Fallback ausführen"
@@ -546,9 +528,8 @@ automation:
               'time': now().isoformat(),
               'outdoor': states('sensor.aussentemperatur') | float(none),
               'puffer': n.p,
-              'ww': [states('sensor.ww_oben') | float(none), states('sensor.ww_mitte') | float(none),
-                     states('sensor.ww_unten') | float(none)],
-              'friwa': [states('sensor.friwa_oben') | float(none), states('sensor.friwa_unten') | float(none)],
+              'ww': [states('sensor.brauchwasser_oben') | float(none),
+                     states('sensor.brauchwasser_unten') | float(none)],
               'wp_laeuft': wp_an,
               'wp_modus': state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode'),
               'wp_laufzeit_min': ((now() - states.binary_sensor.wp_laeuft.last_changed).total_seconds() / 60)
@@ -558,7 +539,6 @@ automation:
               'holz_brennt': states('sensor.froeling_s9_status') in ['Anheizen', 'Heizen'],
               'uebertemperatur': is_state('binary_sensor.ki_heizung_uebertemperatur', 'on'),
               'heizstab': is_state('switch.heizstab', 'on'),
-              'legionellen_letzte': states('input_datetime.ki_heizung_legionellen_letzte'),
               'modus': states('sensor.ki_heizung_modus'),
               'raeume': n.r
             } | to_json }}

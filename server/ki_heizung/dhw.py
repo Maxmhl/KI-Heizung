@@ -1,35 +1,34 @@
-"""Erkennung von Warmwasser-Zapfungen (Duschen) an der Frischwasserstation.
+"""Erkennung von Warmwasser-Zapfungen (Duschen) am Brauchwasser-Puffer.
 
-Die Station hat zwei Fühler auf der Pufferseite: oben (heißer Zulauf aus dem
-Puffer) und unten (abgekühlter Rücklauf zum Puffer), aber keinen Durchflussmesser.
+Die Frischwasserstation holt ihr Heizwasser oben aus dem Brauchwasser-Puffer und
+schickt es abgekühlt unten wieder hinein. Der Puffer hat zwei Fühler (oben,
+unten), eine Durchflussmessung gibt es nicht.
 
-* Ruhe: Die Pumpe steht, beide Fühler gleichen sich langsam an, die Spreizung
-  (oben minus unten) ist klein.
-* Zapfung: Die Pumpe läuft, heißes Pufferwasser gibt seine Wärme an das kalte
-  Trinkwasser ab. Der untere Fühler fällt innerhalb von ein, zwei Minuten stark
-  (Richtung Kaltwassertemperatur), die Spreizung wird groß.
+* Ruhe: Der Puffer kühlt nur langsam aus (Bruchteile eines Kelvins pro Stunde).
+* Zapfung: Kaltes Rücklaufwasser der Station schichtet sich unten ein. Der untere
+  Fühler fällt innerhalb weniger Minuten deutlich, der obere kaum.
+* Laden durch die Wärmepumpe oder den Heizstab: beide Fühler steigen; das wird
+  nicht als Zapfung gewertet.
 
-Eine Zapfung beginnt, wenn die Spreizung über ``start_spread_k`` steigt oder der
-untere Fühler schneller als ``drop_k_per_min`` fällt, und endet, wenn die
-Spreizung wieder unter ``end_spread_k`` liegt. Kurze Zapfungen (Händewaschen)
-unter ``min_duration`` werden als solche markiert, aber nicht als Dusche gezählt.
-
-Ohne Durchfluss ist die Energie nur geschätzt: Dauer mal typische Zapfleistung
-(``draw_kw``, Dusche ca. 8 l/min x 30 K ~ 17 kW). Mit einem nachgerüsteten
-Durchflusssensor oder der Pumpenleistung der Station wird das genauer.
+Eine Zapfung beginnt, wenn der untere Fühler schneller als ``drop_k_per_min``
+fällt, und endet, wenn er ``quiet`` lang nicht mehr fällt. Die entnommene
+Energie ergibt sich aus der Abnahme des Energieinhalts (beide Schichten) über
+die Zapfung. Unter ``min_duration`` gilt sie als kurze Zapfung, nicht als Dusche.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from .buffer import CP_KWH_PER_L_K
+
 
 @dataclass
 class DrawEvent:
     start: datetime
     end: datetime
-    energy_kwh: float  # geschätzt
-    shower: bool  # lang genug für eine Dusche
+    energy_kwh: float
+    shower: bool
 
     @property
     def minutes(self) -> float:
@@ -37,40 +36,53 @@ class DrawEvent:
 
 
 @dataclass
-class FriwaDrawDetector:
-    start_spread_k: float = 12.0
-    end_spread_k: float = 6.0
-    drop_k_per_min: float = 3.0
+class BufferDrawDetector:
+    volume_l: float = 800.0
+    drop_k_per_min: float = 0.4
+    quiet: timedelta = timedelta(minutes=4)
     min_duration: timedelta = timedelta(minutes=3)
-    draw_kw: float = 17.0
-    _active_start: datetime | None = field(default=None, init=False)
+    t_ref: float = 20.0  # Bezug für den Energieinhalt
     _last: tuple[datetime, float] | None = field(default=None, init=False)
-    _last_seen: datetime | None = field(default=None, init=False)
+    _start: datetime | None = field(default=None, init=False)
+    _start_energy: float = field(default=0.0, init=False)
+    _last_drop: datetime | None = field(default=None, init=False)
+    _prev_energy: tuple[datetime, float] | None = field(default=None, init=False)
 
-    def update(self, now: datetime, t_top: float, t_bottom: float) -> DrawEvent | None:
+    def energy(self, t_top: float, t_bottom: float) -> float:
+        half = self.volume_l / 2
+        return ((t_top - self.t_ref) + (t_bottom - self.t_ref)) * half * CP_KWH_PER_L_K
+
+    def update(self, now: datetime, t_top: float, t_bottom: float, charging: bool = False) -> DrawEvent | None:
         """Neuen Messwert verarbeiten. Liefert eine abgeschlossene Zapfung zurück."""
-        spread = t_top - t_bottom
-        dropping = False
+        e = self.energy(t_top, t_bottom)
+        rate = 0.0
         if self._last is not None:
             dt_min = (now - self._last[0]).total_seconds() / 60
             if dt_min > 0:
-                dropping = (self._last[1] - t_bottom) / dt_min >= self.drop_k_per_min
+                rate = (self._last[1] - t_bottom) / dt_min  # K/min Abfall
+        prev = self._prev_energy
         self._last = (now, t_bottom)
+        self._prev_energy = (now, e)
 
-        if self._active_start is None:
-            if spread >= self.start_spread_k or dropping:
-                self._active_start = self._last_seen or now
-            self._last_seen = now
+        dropping = rate >= self.drop_k_per_min and not charging
+        if self._start is None:
+            if dropping and prev is not None:
+                self._start = prev[0]
+                self._start_energy = prev[1]
+                self._last_drop = now
             return None
 
-        self._last_seen = now
-        if spread < self.end_spread_k and not dropping:
-            start, self._active_start = self._active_start, None
-            dur = now - start
+        if dropping:
+            self._last_drop = now
+            return None
+        if self._last_drop is not None and now - self._last_drop >= self.quiet:
+            start, end = self._start, self._last_drop
+            self._start = None
+            dur = end - start
             return DrawEvent(
                 start=start,
-                end=now,
-                energy_kwh=self.draw_kw * dur.total_seconds() / 3600,
+                end=end,
+                energy_kwh=max(0.0, self._start_energy - e),
                 shower=dur >= self.min_duration,
             )
         return None
