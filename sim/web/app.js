@@ -303,18 +303,18 @@ function renderCompare(c) {
   }
   if (c.status === 'error') { box.textContent = 'Vergleich fehlgeschlagen: ' + (c.message || c.error || 'unbekannter Fehler'); return; }
   const ki = c.ki || {}, fb = c.fallback || {};
-  const rows = KPI_LABELS.filter(([key]) => isNum(ki[key]) && isNum(fb[key])).map(([key, name, unit, dig]) => {
+  const rows = KPI_LABELS.filter(([key]) => isNum(ki[key]) && isNum(fb[key]) && (ki[key] !== 0 || fb[key] !== 0)).map(([key, name, unit, dig]) => {
     const m = Math.max(Math.abs(ki[key]), Math.abs(fb[key])) || 1;
     const d = c.differenz && c.differenz[key];
     const better = d && typeof d.besser === 'string' ? d.besser === 'ki' : d && typeof d.besser === 'boolean' ? d.besser : (LOWER_IS_BETTER.has(key) ? ki[key] <= fb[key] : ki[key] >= fb[key]);
     return h('div', { class: 'cmp' },
-      h('div', { class: 'row small' }, h('span', { style: 'color:var(--text)' }, name),
-        h('span', { class: 'num' }, h('b', { style: `color:var(${better ? '--ok' : '--warn'})` }, fmt(ki[key], dig)), ` / ${fmt(fb[key], dig, unit)}`)),
+      h('div', { class: 'row small' }, h('span', { style: 'color:var(--text)' }, name + (unit ? ` (${unit})` : '')),
+        h('span', { class: 'num' }, h('b', { style: `color:var(${better ? '--ok' : '--warn'})` }, fmt(ki[key], dig)), ` / ${fmt(fb[key], dig)}`)),
       h('div', { class: 'bars' },
         h('div', { style: `width:${(Math.abs(ki[key]) / m) * 100}%;background:var(--hot)` }),
         h('div', { style: `width:${(Math.abs(fb[key]) / m) * 100}%;background:#59606b` })));
   });
-  box.replaceChildren(h('div', { class: 'small' }, `Szenario ${c.scenario || '–'}: links KI (orange), rechts Fallback (grau).`), ...rows);
+  box.replaceChildren(h('div', { class: 'small' }, `Szenario ${c.scenario || '–'}: KI (oben, orange) / Fallback (unten, grau). Grün = KI besser.`), ...rows);
 }
 
 function renderPlanStep(p) {
