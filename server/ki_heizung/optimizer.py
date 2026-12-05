@@ -28,11 +28,15 @@ Zielfunktion (Energieeffizienz und Kosten gleich wichtig). Alles wird in "Punkte
 """
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import replace, dataclass, field
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass
@@ -69,13 +73,14 @@ class OptimizerConfig:
     # False: Batterie regelt sich selbst (Victron ESS, Eigenverbrauch). Der Optimierer bildet
     # das nach: sie entlädt, sobald Bedarf da ist, und lädt jeden PV-Überschuss.
     battery_controllable: bool = False
-    battery_ems_h: float = 12.0  # so weit voraus wird die Eigenregelung exakt (binär) nachgebildet
+    battery_ems_h: float = 6.0  # so weit voraus wird die Eigenregelung exakt (binär) nachgebildet
     terminal_value_factor: float = 0.9
     max_comfort_shortfall_kwh: float = 0.25  # darüber keinen Stellplan veröffentlichen
     # True: Ventil nur bei stehendem Verdichter (externes Ventil, HA schaltet).
     # False: Die Newntide stellt das Ventil mit ihrer WW-Funktion selbst um (so bei Max).
-    valve_switch_needs_stop: bool = False
-    exact_horizon_h: float = 6.0  # so weit voraus Ventil und Hochtemperaturanteil ganzzahlig
+    valve_switch_needs_stop: bool = True
+    valve_switch_penalty: float = 2.0  # Punkte je WW/Puffer-Wechsel bei Stillstandsregel
+    exact_horizon_h: float = 3.0  # so weit voraus Ventil und Hochtemperaturanteil ganzzahlig
     time_limit_s: float = 30.0  # Rechenzeit je Plan (neu geplant wird alle 15 min)
     max_mip_gap: float = 0.05  # bei Zeitlimit: Lösung annehmen, wenn höchstens 5 % vom Optimum entfernt
 
@@ -182,6 +187,8 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
 
     ix = _Idx()
     qb, qd, u, s, r, wb, dhw_mode = (ix.add(n, N) for n in ("qb", "qd", "u", "s", "r", "wb", "dhw_mode"))
+    dm = ix.add("dm", N)  # |Ventilwechsel| je Schritt (stetig), für Wechselkosten
+    one = ix.add("one", 1)  # fest 1: hebt die Zielfunktion ins Positive (sinnvolle relative Lücke)
     E, W = ix.add("E", N + 1), ix.add("W", N + 1)
     slE, slW = ix.add("slE", N + 1), ix.add("slW", N + 1)
     # Nicht gedeckter Bedarf (Speicher leer und WP gesperrt): hält das Problem lösbar
@@ -205,6 +212,10 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     # anteilig je Schritt, Hochtemperaturanteil als Untergrenze). Das hält die Rechenzeit klein.
     exact = min(N, int(round(cfg.exact_horizon_h / dt)))
     integ[dhw_mode.start + exact:dhw_mode.stop] = 0
+    # Auch Ein/Aus, Starts und Heizstab hinter dem exakten Horizont stetig: dort geht es nur noch
+    # um den Wert der gespeicherten Wärme, nicht um konkrete Schaltbefehle.
+    for blk in (u, s, r):
+        integ[blk.start + exact:blk.stop] = 0
     integ[high_level.start + exact + 1:high_level.stop] = 0
     hi[qb] = cfg.wp_max_kw
     hi[qd] = cfg.wp_max_kw if has_dhw else 0.0
@@ -296,7 +307,18 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         # Bei einer Modusänderung muss der Verdichter im aktuellen und in den
         # erforderlichen vorherigen Intervallen aus sein. Die zwei Ungleichungen
         # bilden |mode[t] - mode[t-1]| ab, ohne zusätzliche Binärvariablen.
-        if not cfg.valve_switch_needs_stop:
+        if has_dhw:
+            a = row(); a[dm.start + t] = 1; a[m] = -1
+            if t > 0:
+                a[dhw_mode.start + t - 1] = 1
+            add(a, -(1.0 if inp.dhw_mode_now else 0.0) if t == 0 else 0.0, np.inf)
+            a = row(); a[dm.start + t] = 1; a[m] = 1
+            if t > 0:
+                a[dhw_mode.start + t - 1] = -1
+            add(a, (1.0 if inp.dhw_mode_now else 0.0) if t == 0 else 0.0, np.inf)
+        if not cfg.valve_switch_needs_stop or t >= exact:
+            # Hinter dem exakten Horizont ist der Modus anteilig; die Stillstandsregel greift,
+            # sobald der Schritt in den exakten Horizont rückt (neu geplant wird alle 15 min).
             pass
         elif has_dhw and t == 0:
             if inp.dhw_mode_now:
@@ -448,7 +470,12 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
                 a[inc.start + t] = -max(0.0, 1 / cop_h[t] - 1 / cop_b[t]) / dt
             add(a, base[t] - pv[t], base[t] - pv[t])
             # Kein Laden aus dem Netz: entweder Bezug oder Laden (nur tagsüber binär)
-            if hi[ch.start + t] > 0:
+            if (not ems or t >= ems_steps) and hi[ch.start + t] > 0:
+                # Vereinfachung ohne Binärvariable: Laden höchstens aus dem PV-Überschuss
+                # über der Hauslast. Die WP kann dann trotzdem Netzstrom beziehen.
+                hi[ch.start + t] = min(hi[ch.start + t], max(0.0, pv[t] - base[t]))
+                lo[g.start + t] = hi[g.start + t] = 1
+            elif hi[ch.start + t] > 0:
                 integ[g.start + t] = 1
                 hi[g.start + t] = 1
                 a = row(); a[imp.start + t] = 1; a[g.start + t] = -big_kw
@@ -498,6 +525,8 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
             c[qd] = el_pts * dt / cop_d
         c[r] = el_pts * cfg.rod_kw * dt
     c[s] = cfg.start_penalty
+    # Jeder Ventilwechsel kostet einen Verdichter-Stillstand (wenn verlangt), sonst nur wenig
+    c[dm] = cfg.valve_switch_penalty if cfg.valve_switch_needs_stop else 0.01
     c[wb] = (
         cfg.cost_weight * cfg.wood_price_ct_per_kwh * cfg.wood_burn_kwh
         + cfg.energy_weight * cfg.wood_energy_factor * cfg.wood_burn_kwh
@@ -516,6 +545,10 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     if has_dhw:
         c[W.start + N] = -unit_value
 
+    # Die Restwerte am Horizontende sind negativ; ohne Verschiebung liegt die Zielfunktion nahe 0
+    # und HiGHS meldet bedeutungslose relative Lücken (> 100 %).
+    lo[one] = hi[one] = 1.0
+    c[one] = max(0.0, -float(np.sum(np.minimum(c, 0.0) * np.where(np.isfinite(hi), hi, 0.0))))
     res = milp(
         c,
         constraints=LinearConstraint(np.vstack(rows), np.asarray(lbs), np.asarray(ubs)),
@@ -560,7 +593,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         raise RuntimeError(f"Vermeidbare Komfort-Unterdeckung {avoidable:.2f} kWh überschreitet das Limit {cfg.max_comfort_shortfall_kwh:.2f} kWh")
     return OptimizerResult(
         status=str(res.message),
-        objective=float(res.fun),
+        objective=float(res.fun) - float(c[one][0]),
         electricity_kwh=el_total,
         cost_ct=cost,
         wp_on=x[u] > 0.5,

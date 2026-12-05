@@ -50,8 +50,26 @@ input_boolean:
   ki_heizung_ich_heize_an:
     name: "Ich heize gleich an (Holz)"
     icon: mdi:fireplace
+  # Sicherer Standard, solange nicht belegt ist, dass die Newntide das Umschaltventil bei
+  # laufendem Verdichter selbst sicher koordiniert: vor jedem WW/Puffer-Wechsel steht der Verdichter.
+  ki_heizung_ventil_stillstand:
+    name: "KI-Heizung: Verdichter vor WW-Umschaltung stoppen"
+    initial: true
+    icon: mdi:valve
+  # Letzter Befehl an die WW-Freigabe (Coils 1028/1029). Der Zustand von switch.wp_warmwasser
+  # kommt aus Register 912 Bit 2 und zeigt nur aktives WW-Laden, nicht die Freigabe.
+  ki_heizung_ww_kommando:
+    name: "KI-Heizung: WW-Freigabe befohlen"
+    icon: mdi:water-boiler
 
 input_number:
+  ki_heizung_ventil_stillstand_min:
+    name: "Verdichter-Stillstand vor WW-Umschaltung"
+    min: 0
+    max: 60
+    step: 1
+    initial: 15
+    unit_of_measurement: "min"
   ki_heizung_puffer_max:
     name: "Puffer max. (WP und Heizstab aus)"
     min: 60
@@ -444,13 +462,25 @@ automation:
       - action: switch.turn_on
         target:
           entity_id: [switch.heizkreis1_pumpe, switch.heizkreis2_pumpe, switch.heizkreis3_pumpe]
+      # Die WP nur mit gültigen Fühlern freigeben (gleiche Sperre wie die normale Steuerung).
+      # Bei Fühlerfehler laufen nur die Heizkreispumpen; der eingebaute Frostschutz der
+      # Newntide bleibt davon unberührt. Den Fühlerfehler meldet "Sensorfehler" bereits.
       - if:
+          - condition: state
+            entity_id: binary_sensor.ki_heizung_sensoren_gueltig
+            state: "on"
           - condition: state
             entity_id: binary_sensor.ki_heizung_uebertemperatur
             state: "off"
           - condition: state
             entity_id: binary_sensor.ki_heizung_holz_sperre
             state: "off"
+          - condition: template   # keine Freigabe mitten in einer WW-Umschaltung
+            value_template: >
+              {{ is_state('input_boolean.ki_heizung_ventil_stillstand', 'off')
+                 or is_state('input_boolean.ki_heizung_ww_kommando', 'on')
+                    == (state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode') == 'warmwasser')
+                 or not is_state('binary_sensor.ki_heizung_plan_gueltig', 'on') }}
         then:
           - action: switch.turn_on
             target:
@@ -503,9 +533,16 @@ automation:
               - variables:
                   plan_wp: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'wp_enable') == true }}"
                   plan_ww: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode') == 'warmwasser' }}"
-                  # Das Umschaltventil stellt die Newntide mit ihrer WW-Funktion selbst um;
-                  # switch.wp_warmwasser ist nur die WW-Freigabe (Coils 1028/1029).
-                  plan_wp_sicher: "{{ plan_wp and not gesperrt }}"
+                  ww_ist: "{{ is_state('input_boolean.ki_heizung_ww_kommando', 'on') }}"
+                  stopp_noetig: "{{ is_state('input_boolean.ki_heizung_ventil_stillstand', 'on') }}"
+                  ww_wechsel: "{{ ww_ist != plan_ww }}"
+                  # Verdichter steht lange genug (Mindeststillstand, Standard 15 min)
+                  stillstand_ok: >
+                    {{ is_state('binary_sensor.wp_laeuft', 'off')
+                       and (now() - states.binary_sensor.wp_laeuft.last_changed).total_seconds()
+                           >= states('input_number.ki_heizung_ventil_stillstand_min') | float(15) * 60 }}
+                  # Steht ein Wechsel an, bleibt die Freigabe aus, bis umgeschaltet ist
+                  plan_wp_sicher: "{{ plan_wp and not gesperrt and not (stopp_noetig and ww_wechsel) }}"
                   plan_stab: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'heater_rod') == true }}"
                   soll: >
                     {{ [state_attr('sensor.ki_heizung_plan_aktuell', 'wp_flow_setpoint') | float(bedarf),
@@ -526,14 +563,18 @@ automation:
                       entity_id: number.wp_vorlauf_soll
                     data:
                       value: "{{ soll }}"
-              # WW-Freigabe nach Plan; das Ventil schaltet die Newntide selbst sicher um.
+              # WW-Freigabe nach Plan. Mit Stillstandsregel erst umschalten, wenn der Verdichter
+              # nachweislich lange genug steht (die Freigabe ist oben bereits zurückgenommen).
               - if:
                   - condition: template
-                    value_template: "{{ is_state('switch.wp_warmwasser', 'on') != plan_ww }}"
+                    value_template: "{{ ww_wechsel and (not stopp_noetig or stillstand_ok) }}"
                 then:
                   - action: "switch.turn_{{ 'on' if plan_ww else 'off' }}"
                     target:
                       entity_id: switch.wp_warmwasser
+                  - action: "input_boolean.turn_{{ 'on' if plan_ww else 'off' }}"
+                    target:
+                      entity_id: input_boolean.ki_heizung_ww_kommando
               - if:
                   - condition: template
                     value_template: >
@@ -583,7 +624,7 @@ automation:
           # Fallback: WP regelt Warmwasser selbst (eigener Fühler, Soll 52 °C)
           - if:
               - condition: state
-                entity_id: switch.wp_warmwasser
+                entity_id: input_boolean.ki_heizung_ww_kommando
                 state: "off"
               - condition: state
                 entity_id: binary_sensor.ki_heizung_sensoren_gueltig
@@ -592,6 +633,9 @@ automation:
               - action: switch.turn_on
                 target:
                   entity_id: switch.wp_warmwasser
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: input_boolean.ki_heizung_ww_kommando
           - action: "switch.turn_{{ 'on' if heizen else 'off' }}"
             target:
               entity_id: [switch.heizkreis1_pumpe, switch.heizkreis2_pumpe, switch.heizkreis3_pumpe]

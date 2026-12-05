@@ -112,5 +112,19 @@ def test_base_load_profile_learns_and_falls_back():
         p.update(t + timedelta(minutes=k), base_load_from_state(msg))
     fc = p.forecast_kw(t, 2, timedelta(hours=1))
     assert abs(fc[0] - 2.5) < 1e-9 and fc[1] == 0.6
-    assert base_load_from_state({"hausverbrauch_w": 2500, "heizstab": True}) == 0.5
+    assert base_load_from_state({"hausverbrauch_w": 2500, "heizstab": True, "wp_laeuft": False}) == 0.5
     assert base_load_from_state({}) is None
+
+
+def test_base_load_not_learned_without_heat_pump_power():
+    from ki_heizung.learning import base_load_from_state
+
+    # WP läuft, ihr Leistungssensor fehlt: sonst würde ihre Leistung als Hausverbrauch gelernt
+    assert base_load_from_state({"hausverbrauch_w": 7000, "wp_laeuft": True, "heizstab": False}) is None
+    assert base_load_from_state({"hausverbrauch_w": 7000, "wp_leistung_kw": None, "heizstab": False}) is None
+    assert base_load_from_state({"hausverbrauch_w": 7000, "wp_leistung_kw": float("nan"),
+                                 "wp_laeuft": True, "heizstab": False}) is None
+    # WP steht nachweislich: fehlender Sensor = 0 kW ist dann richtig
+    assert base_load_from_state({"hausverbrauch_w": 700, "wp_laeuft": False, "heizstab": False}) == 0.7
+    # Heizstab-Zustand unbekannt: nicht lernen
+    assert base_load_from_state({"hausverbrauch_w": 700, "wp_leistung_kw": 0.0}) is None

@@ -130,18 +130,37 @@ class BaseLoadProfile:
 
 
 def base_load_from_state(msg: dict, rod_kw: float = 2.0) -> float | None:
-    """Hausverbrauch minus WP und Heizstab aus der HA-Zustandsmeldung (kW)."""
-    haus = msg.get("hausverbrauch_w")
-    if haus is None:
+    """Hausverbrauch minus WP und Heizstab aus der HA-Zustandsmeldung (kW).
+
+    Gibt None zurück (= nicht lernen), wenn ein Wert fehlt oder unplausibel ist. Fehlt die
+    WP-Leistung, wird nur gelernt, wenn HA ausdrücklich meldet, dass der Verdichter steht;
+    sonst würde die WP-Leistung als Hausverbrauch gelernt.
+    """
+    haus = _finite(msg.get("hausverbrauch_w"))
+    if haus is None or haus < 0:
         return None
-    try:
-        kw = float(haus) / 1000.0 - float(msg.get("wp_leistung_kw") or 0.0)
-    except (TypeError, ValueError):
+    wp = _finite(msg.get("wp_leistung_kw"))
+    if wp is None:
+        if msg.get("wp_laeuft") is not False:  # läuft oder Zustand unbekannt
+            return None
+        wp = 0.0
+    if wp < 0:
         return None
-    if msg.get("heizstab"):
-        kw -= rod_kw
+    heizstab = msg.get("heizstab")
+    if heizstab not in (True, False):
+        return None
+    kw = haus / 1000.0 - wp - (rod_kw if heizstab else 0.0)
     return max(0.0, kw)
 
+
+def _finite(v: object) -> float | None:
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
 def _plus_elapsed(start: datetime, delta: timedelta) -> datetime:
