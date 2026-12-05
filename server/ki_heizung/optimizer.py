@@ -423,7 +423,9 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
                 ems_rows(t)
         lo[soc] = cfg.battery_min_soc * cap_b
         hi[soc] = cap_b
-        s0 = min(max(inp.battery_soc_kwh, lo[soc.start]), cap_b)
+        s0 = min(max(inp.battery_soc_kwh, 0.0), cap_b)
+        # Den gemessenen Start-SoC niemals künstlich auf den Mindest-SoC anheben.
+        # Falls er darunter liegt, muss das Modell die reale Unterdeckung abbilden.
         lo[soc.start] = hi[soc.start] = s0
     else:
         for blk in (imp, exp_, ch, dis, soc, g):
@@ -557,7 +559,18 @@ def _validate_problem(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: f
         raise ValueError("wood_burn_h muss positiv und endlich sein")
     if not math.isfinite(cfg.wood_burn_kwh) or cfg.wood_burn_kwh <= 0:
         raise ValueError("wood_burn_kwh muss positiv und endlich sein")
-    if cfg.max_comfort_shortfall_kwh < 0: raise ValueError("max_comfort_shortfall_kwh darf nicht negativ sein")
+    if not math.isfinite(cfg.max_comfort_shortfall_kwh) or cfg.max_comfort_shortfall_kwh < 0:
+        raise ValueError("max_comfort_shortfall_kwh muss endlich und nicht-negativ sein")
+    if not math.isfinite(inp.battery_soc_kwh) or not 0 <= inp.battery_soc_kwh <= cfg.battery_kwh:
+        raise ValueError("Batterie-SoC liegt außerhalb der konfigurierten Kapazität")
+    if inp.e_low is not None and (not math.isfinite(inp.e_low) or not 0 <= inp.e_low <= inp.e_cap):
+        raise ValueError("e_low liegt außerhalb der Pufferkapazität")
+    if cfg.buffer_loss_per_h < 0 or cfg.dhw_loss_per_h < 0:
+        raise ValueError("Speicherverluste dürfen nicht negativ sein")
+    if cfg.buffer_loss_per_h * cfg.step_h >= 1 or cfg.dhw_loss_per_h * cfg.step_h >= 1:
+        raise ValueError("Speicherverluste pro Zeitschritt sind unplausibel hoch")
+    if not (0 <= cfg.wood_hours[0] < cfg.wood_hours[1] <= 24):
+        raise ValueError("wood_hours muss ein gültiges lokales Zeitfenster sein")
     for mapping in (inp.w_required_at, inp.w_cap_at):
         if any(not (0 <= t <= n and math.isfinite(v) and v >= 0) for t, v in mapping.items()): raise ValueError("Ungültige Warmwasser-Zustandsgrenze")
 
