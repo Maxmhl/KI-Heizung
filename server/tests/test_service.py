@@ -11,9 +11,9 @@ def test_snapshot_from_home_assistant_state():
     msg = {
         "time": "2026-12-05T14:07:00+01:00",
         "outdoor": 1.5,
-        "puffer": [[60, 50, 40], [45, None, 35], [35, 32, 30]],
+        "puffer": [[60, 50, 40], [45, 40, 35], [35, 32, 30]],
         "ww": [50, 48, 40],
-        "wp_laeuft": True,
+        "wp_laeuft": True,\n        "wp_modus": "puffer",
         "wp_laufzeit_min": 20,
         "wp_gesperrt_bis": "unknown",
         "holz_sperre": False,
@@ -90,3 +90,37 @@ def test_example_config_plans_with_pv_forecast_and_battery():
     sun = sum(s["wp_enable"] for s in full["steps"] if 10 <= datetime.fromisoformat(s["start"]).hour < 16)
     night = sum(s["wp_enable"] for s in full["steps"] if datetime.fromisoformat(s["start"]).hour < 6)
     assert sun > night
+
+
+
+def test_snapshot_rejects_missing_buffer_sensor():
+    msg = {
+        "time": "2026-12-05T14:07:00+01:00",
+        "outdoor": 1.5,
+        "puffer": [[60, 50, 40], [45, None, 35], [35, 32, 30]],
+        "ww": [50, 48, 40],
+        "wp_modus": "puffer",
+    }
+    assert snapshot_from_state(msg, CFG) is None
+
+
+def test_snapshot_rejects_missing_dhw_sensor():
+    msg = {
+        "time": "2026-12-05T14:07:00+01:00",
+        "outdoor": 1.5,
+        "puffer": [[60, 50, 40], [45, 40, 35], [35, 32, 30]],
+        "ww": [50, None],
+        "wp_modus": "puffer",
+    }
+    assert snapshot_from_state(msg, CFG) is None
+
+
+def test_snapshot_requires_valid_diverter_position():
+    msg = {
+        "time": "2026-12-05T14:07:00+01:00",
+        "outdoor": 1.5,
+        "puffer": [[60, 50, 40], [45, 40, 35], [35, 32, 30]],
+        "ww": [50, 48, 40],
+        "wp_modus": "unknown",
+    }
+    assert snapshot_from_state(msg, CFG) is None
