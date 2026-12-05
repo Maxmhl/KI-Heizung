@@ -83,8 +83,9 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
         return None
     step_min = cfg["optimizer"].get("step_h", 0.25) * 60
     run_minutes = _num(msg.get("wp_laufzeit_min")) or 0.0
-    if not math.isfinite(step_min) or step_min <= 0 or run_minutes < 0:
-        _LOGGER.error("Ungültige WP-Laufzeit oder Optimierungsschrittweite – kein Plan")
+    off_minutes = _num(msg.get("wp_stillstand_min")) or 0.0
+    if not math.isfinite(step_min) or step_min <= 0 or run_minutes < 0 or off_minutes < 0:
+        _LOGGER.error("Ungültige WP-Lauf-/Stillstandszeit oder Optimierungsschrittweite – kein Plan")
         return None
     return PlantSnapshot(
         now=now,
@@ -94,6 +95,7 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
         wp_on=bool(msg.get("wp_laeuft")),
         wp_mode=wp_mode,
         wp_run_steps=int(run_minutes // step_min),
+        wp_off_steps=int(off_minutes // step_min) if not msg.get("wp_laeuft") else 0,
         wp_locked_until=_dt(msg.get("wp_gesperrt_bis"), now),
         wood_burning=bool(msg.get("holz_brennt")),
         wood_lock=bool(msg.get("holz_sperre")),
