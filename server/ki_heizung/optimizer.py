@@ -91,6 +91,7 @@ class OptimizerInput:
     wp_run_steps_now: int = 0  # wie lange die WP schon läuft (Schritte)
     wp_locked_steps: int = 0  # HA-Sperre (Holz, Takt, Störung) für die ersten n Schritte
     wood_burning: bool = False  # S9 brennt gerade: kein weiterer Abbrand
+    wood_allowed: list[bool] | None = None  # lokale Zeitfenster je Schritt, DST-sicher aus Planner
     rod_forced_steps: list[int] = field(default_factory=list)  # z. B. Legionellen-Hub
     w_required_at: dict[int, float] = field(default_factory=dict)  # Schritt -> W mindestens
     w_cap_at: dict[int, float] = field(default_factory=dict)  # Schritt -> höhere WW-Obergrenze
@@ -212,12 +213,10 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     lead = int(math.ceil(cfg.wood_lead_h / dt))
     for t in range(N):
         hour = (inp.start_hour + t * dt) % 24
-        allowed = (
-            cfg.wood_enabled
-            and not inp.wood_burning
-            and t >= lead
-            and cfg.wood_hours[0] <= hour < cfg.wood_hours[1]
+        in_window = inp.wood_allowed[t] if inp.wood_allowed is not None else (
+            cfg.wood_hours[0] <= hour < cfg.wood_hours[1]
         )
+        allowed = cfg.wood_enabled and not inp.wood_burning and t >= lead and in_window
         if not allowed:
             hi[wb.start + t] = 0
 
@@ -499,6 +498,7 @@ def _validate_problem(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: f
     n = len(inp.price_ct)
     series = {"heat_demand_kw": inp.heat_demand_kw, "dhw_demand_kw": inp.dhw_demand_kw, "cop_buffer": inp.cop_buffer, "cop_dhw": inp.cop_dhw}
     if inp.cop_buffer_high is not None: series["cop_buffer_high"] = inp.cop_buffer_high
+    if inp.wood_allowed is not None and len(inp.wood_allowed) != n: raise ValueError(f"wood_allowed muss exakt {n} Werte enthalten")
     if inp.pv_kw is not None: series["pv_kw"] = inp.pv_kw
     if inp.base_load_kw is not None: series["base_load_kw"] = inp.base_load_kw
     for name, values in series.items():
