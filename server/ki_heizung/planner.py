@@ -94,6 +94,14 @@ def plan(
         raise ValueError("Außentemperatur fehlt oder liegt außerhalb des plausiblen Bereichs")
     if pcfg.dhw_mode not in ("speicher", "brauchwasser", "friwa"):
         raise ValueError("Unbekannter dhw_mode")
+    if snap.wp_mode not in ("puffer", "warmwasser") or snap.wp_run_steps < 0:
+        raise ValueError("Ungültiger aktueller WP-Ventilmodus oder Laufzeit")
+    if pcfg.dhw_mode == "speicher" and pcfg.legionella_by not in ("wp", "heizstab"):
+        raise ValueError("legionella_by muss 'wp' oder 'heizstab' sein")
+    if pcfg.legionella_interval_days <= 0 or pcfg.dhw_t_min > pcfg.dhw_t_wp_max:
+        raise ValueError("Ungültige Warmwasser- oder Legionellenparameter")
+    if pcfg.buffer_t_max <= pcfg.t_return or pcfg.dhw_t_wp_max <= pcfg.dhw_t_cold:
+        raise ValueError("Ungültige Speicher-Temperaturgrenzen")
     if pcfg.dhw_mode in ("speicher", "brauchwasser") and snap.dhw is None:
         raise ValueError("Warmwasserspeicher-Modus aktiv, aber keine gültigen WW-Fühlerdaten vorhanden")
     if snap.wp_locked_until is not None and (
@@ -112,6 +120,10 @@ def plan(
             raise ValueError(f"{series_name} enthält NaN/Inf")
     if any(float(v) < 0 for v in solar_forecast + dhw_profile_kw):
         raise ValueError("Solar- und Warmwasserprognosen dürfen nicht negativ sein")
+    if any(not -60 <= float(v) <= 60 for v in t_out_forecast):
+        raise ValueError("Außentemperaturprognose außerhalb des plausiblen Bereichs")
+    if base_load_kw is not None and any(not math.isfinite(float(v)) or float(v) < 0 for v in base_load_kw):
+        raise ValueError("Hauslastprognose enthält ungültige Werte")
     dt = timedelta(hours=ocfg.step_h)
     N = int(round(ratio))
     start = _floor(snap.now, dt)
