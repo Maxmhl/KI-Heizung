@@ -561,6 +561,15 @@ def _validate_problem(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: f
     if not (0 <= inp.e_min <= inp.e_cap) or not (0 <= inp.e0 <= inp.e_cap): raise ValueError("Ungültige Pufferenergiegrenzen")
     if inp.w_cap < 0 or inp.w_min < 0 or inp.w0 < 0 or (inp.w_cap > 0 and inp.w_min > inp.w_cap): raise ValueError("Ungültige Warmwasser-Energiegrenzen")
     if cfg.wp_min_kw < 0 or cfg.wp_max_kw <= 0 or cfg.wp_min_kw > cfg.wp_max_kw: raise ValueError("Ungültige WP-Leistungsgrenzen")
+    if cfg.wp_min_run_steps < 0 or inp.wp_run_steps_now < 0 or inp.wp_locked_steps < 0:
+        raise ValueError("WP-Lauf- und Sperrzeiten dürfen nicht negativ sein")
+    if cfg.wood_lead_h < 0 or cfg.battery_ems_h < 0:
+        raise ValueError("Holz-Vorlaufzeit und Batterie-EMS-Horizont dürfen nicht negativ sein")
+    weights = (cfg.energy_weight, cfg.cost_weight, cfg.start_penalty,
+               cfg.comfort_penalty_per_kwh, cfg.terminal_value_factor,
+               cfg.wood_price_ct_per_kwh, cfg.wood_energy_factor)
+    if not all(math.isfinite(v) and v >= 0 for v in weights):
+        raise ValueError("Optimierungsgewichte und Holzkosten müssen endlich und nicht-negativ sein")
     if cfg.rod_kw < 0 or cfg.battery_kwh < 0 or cfg.battery_max_kw < 0: raise ValueError("Heizstab- und Batterieparameter dürfen nicht negativ sein")
     if not (0 < cfg.battery_eff <= 1) or not (0 <= cfg.battery_min_soc <= 1): raise ValueError("Ungültiger Batterie-Wirkungsgrad oder Mindest-SoC")
     if cfg.rod_target not in ("buffer", "dhw"): raise ValueError("Ungültiges rod_target")
