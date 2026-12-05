@@ -56,6 +56,7 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
     ):
         _LOGGER.error("Pufferfühler unvollständig/unplausibel – kein Plan")
         return None
+    raw_buffers = [[float(value) for value in tank] for tank in raw_buffers]
     planner_cfg = cfg.get("planner", {})
     if planner_cfg.get("dhw_mode", "speicher") in ("speicher", "brauchwasser"):
         raw_dhw = msg.get("ww")
@@ -64,6 +65,7 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
         ):
             _LOGGER.error("Warmwasserfühler unvollständig/unplausibel – kein Plan")
             return None
+        raw_dhw = [float(value) for value in raw_dhw]
     bcfg = cfg["buffer"]
     buf = build_stack(raw_buffers, bcfg.get("volume_per_tank_l", 1000), bcfg.get("topology", "series"))
     if buf is None:
@@ -71,7 +73,7 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
         return None
     dhw = None
     if cfg["planner"].get("dhw_mode", "speicher") in ("speicher", "brauchwasser") and msg.get("ww"):
-        dhw = build_stack([msg["ww"]], cfg.get("dhw", {}).get("volume_l", 800), "series")
+        dhw = build_stack([raw_dhw], cfg.get("dhw", {}).get("volume_l", 800), "series")
     wp_mode = msg.get("wp_modus")
     if wp_mode not in ("puffer", "warmwasser") or not isinstance(msg.get("wp_laeuft"), bool):
         _LOGGER.error("WP-Ventilmodus oder Verdichterstatus fehlt/ist ungültig – kein Plan")
