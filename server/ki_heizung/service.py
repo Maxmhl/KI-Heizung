@@ -68,10 +68,14 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
     if cfg["planner"].get("dhw_mode", "speicher") in ("speicher", "brauchwasser") and msg.get("ww"):
         dhw = build_stack([msg["ww"]], cfg.get("dhw", {}).get("volume_l", 800), "series")
     wp_mode = msg.get("wp_modus")
-    if wp_mode not in ("puffer", "warmwasser"):
-        _LOGGER.error("WP-Ventilmodus fehlt oder ist unbekannt – kein Plan")
+    if wp_mode not in ("puffer", "warmwasser") or not isinstance(msg.get("wp_laeuft"), bool):
+        _LOGGER.error("WP-Ventilmodus oder Verdichterstatus fehlt/ist ungültig – kein Plan")
         return None
     step_min = cfg["optimizer"].get("step_h", 0.25) * 60
+    run_minutes = _num(msg.get("wp_laufzeit_min")) or 0.0
+    if not math.isfinite(step_min) or step_min <= 0 or run_minutes < 0:
+        _LOGGER.error("Ungültige WP-Laufzeit oder Optimierungsschrittweite – kein Plan")
+        return None
     return PlantSnapshot(
         now=now,
         t_out=outdoor,
@@ -79,7 +83,7 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
         dhw=dhw,
         wp_on=bool(msg.get("wp_laeuft")),
         wp_mode=wp_mode,
-        wp_run_steps=int((msg.get("wp_laufzeit_min") or 0) // step_min),
+        wp_run_steps=int(run_minutes // step_min),
         wp_locked_until=_dt(msg.get("wp_gesperrt_bis"), now),
         wood_burning=bool(msg.get("holz_brennt")),
         wood_lock=bool(msg.get("holz_sperre")),
