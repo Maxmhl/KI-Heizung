@@ -70,6 +70,7 @@ class OptimizerConfig:
     battery_controllable: bool = False
     battery_ems_h: float = 12.0  # so weit voraus wird die Eigenregelung exakt (binär) nachgebildet
     terminal_value_factor: float = 0.9
+    max_comfort_shortfall_kwh: float = 0.25  # darüber keinen Stellplan veröffentlichen
 
 
 @dataclass
@@ -138,6 +139,7 @@ class _Idx:
 def optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float = 10.0) -> OptimizerResult:
     """Löst den Fahrplan. Ist die nachgebildete Batterie-Eigenregelung in der Zeit nicht lösbar,
     wird ohne sie (Batterie frei planbar, leicht optimistisch) neu gerechnet."""
+    _validate_problem(inp, cfg, time_limit_s)
     ems = inp.pv_kw is not None and cfg.battery_kwh > 0 and not cfg.battery_controllable
     try:
         res = _optimize(inp, cfg, time_limit_s)
@@ -441,8 +443,11 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         bounds=Bounds(lo, hi),
         options={"time_limit": time_limit_s, "mip_rel_gap": 0.01},
     )
-    if res.x is None:
-        raise RuntimeError(f"Optimierer ohne Lösung: {res.message}")
+    # Nur optimale Lösungen werden an die Anlagensteuerung gegeben.
+    if res.status != 0 or res.x is None or res.fun is None:
+        raise RuntimeError(f"Optimierer nicht optimal/ohne Lösung (Status {res.status}): {res.message}")
+    if not np.all(np.isfinite(res.x)) or not math.isfinite(float(res.fun)):
+        raise RuntimeError("Optimierer lieferte nicht-endliche Variablen oder Zielfunktion")
     x = res.x
     wood = np.flatnonzero(x[wb] > 0.5)
     el = x[qb] * dt / cop_b + (x[qd] * dt / cop_d if has_dhw else 0.0) + x[r] * cfg.rod_kw * dt
@@ -460,6 +465,9 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     else:
         el_total = float(np.sum(el))
         cost = float(np.sum(el * price))
+    comfort_shortfall = float(x[slE].sum() + x[slW].sum())
+    if comfort_shortfall > cfg.max_comfort_shortfall_kwh:
+        raise RuntimeError(f"Komfort-Unterdeckung {comfort_shortfall:.2f} kWh überschreitet das Limit {cfg.max_comfort_shortfall_kwh:.2f} kWh")
     return OptimizerResult(
         status=str(res.message),
         objective=float(res.fun),
@@ -473,11 +481,46 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         energy_buffer=x[E],
         energy_dhw=x[W],
         starts=int(round(x[s].sum())),
-        comfort_shortfall_kwh=float(x[slE].sum() + x[slW].sum()),
+        comfort_shortfall_kwh=comfort_shortfall,
         pv_used_kwh=pv_used,
         grid_import=x[imp] if use_pv else None,
         battery_soc=x[soc] if use_pv else None,
     )
+
+
+def _validate_problem(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) -> None:
+    """Fail-fast validation before constructing a potentially unsafe MILP."""
+    if not math.isfinite(time_limit_s) or time_limit_s <= 0:
+        raise ValueError("time_limit_s muss positiv und endlich sein")
+    if not math.isfinite(cfg.step_h) or cfg.step_h <= 0:
+        raise ValueError("step_h muss positiv und endlich sein")
+    if not inp.price_ct:
+        raise ValueError("Leerer Optimierungshorizont")
+    n = len(inp.price_ct)
+    series = {"heat_demand_kw": inp.heat_demand_kw, "dhw_demand_kw": inp.dhw_demand_kw, "cop_buffer": inp.cop_buffer, "cop_dhw": inp.cop_dhw}
+    if inp.cop_buffer_high is not None: series["cop_buffer_high"] = inp.cop_buffer_high
+    if inp.pv_kw is not None: series["pv_kw"] = inp.pv_kw
+    if inp.base_load_kw is not None: series["base_load_kw"] = inp.base_load_kw
+    for name, values in series.items():
+        if len(values) != n: raise ValueError(f"{name} muss exakt {n} Werte enthalten")
+        if not np.all(np.isfinite(np.asarray(values, dtype=float))): raise ValueError(f"{name} enthält NaN/Inf")
+    for name in ("price_ct", "heat_demand_kw", "dhw_demand_kw", "pv_kw", "base_load_kw"):
+        values = getattr(inp, name)
+        if values is not None and np.any(np.asarray(values, dtype=float) < 0): raise ValueError(f"{name} darf keine negativen Werte enthalten")
+    for name in ("cop_buffer", "cop_dhw", "cop_buffer_high"):
+        values = getattr(inp, name)
+        if values is not None and np.any(np.asarray(values, dtype=float) <= 1.0): raise ValueError(f"{name} muss COP-Werte > 1 enthalten")
+    scalars = (inp.start_hour, inp.e0, inp.e_min, inp.e_cap, inp.w0, inp.w_min, inp.w_cap)
+    if not all(math.isfinite(v) for v in scalars): raise ValueError("Energie-/Zeitparameter müssen endlich sein")
+    if not (0 <= inp.e_min <= inp.e_cap) or not (0 <= inp.e0 <= inp.e_cap): raise ValueError("Ungültige Pufferenergiegrenzen")
+    if inp.w_cap < 0 or inp.w_min < 0 or inp.w0 < 0 or (inp.w_cap > 0 and inp.w_min > inp.w_cap): raise ValueError("Ungültige Warmwasser-Energiegrenzen")
+    if cfg.wp_min_kw < 0 or cfg.wp_max_kw <= 0 or cfg.wp_min_kw > cfg.wp_max_kw: raise ValueError("Ungültige WP-Leistungsgrenzen")
+    if cfg.rod_kw < 0 or cfg.battery_kwh < 0 or cfg.battery_max_kw < 0: raise ValueError("Heizstab- und Batterieparameter dürfen nicht negativ sein")
+    if not (0 < cfg.battery_eff <= 1) or not (0 <= cfg.battery_min_soc <= 1): raise ValueError("Ungültiger Batterie-Wirkungsgrad oder Mindest-SoC")
+    if cfg.rod_target not in ("buffer", "dhw"): raise ValueError("Ungültiges rod_target")
+    if cfg.max_comfort_shortfall_kwh < 0: raise ValueError("max_comfort_shortfall_kwh darf nicht negativ sein")
+    for mapping in (inp.w_required_at, inp.w_cap_at):
+        if any(not (0 <= t <= n and math.isfinite(v) and v >= 0) for t, v in mapping.items()): raise ValueError("Ungültige Warmwasser-Zustandsgrenze")
 
 
 def _pad(vals: list[float], n: int) -> list[float]:
