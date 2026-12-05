@@ -19,7 +19,8 @@
 #   sensor.warmwasser_oben, sensor.warmwasser_unten
 #                                 Fühler im Warmwasserspeicher (Duscherkennung, Ladezustand)
 #   sensor.aussentemperatur
-#   switch.wp_freigabe, number.wp_vorlauf_soll, binary_sensor.wp_laeuft
+#   switch.wp_freigabe, switch.wp_warmwasser, number.wp_vorlauf_soll, number.wp_ww_soll,
+#   binary_sensor.wp_laeuft
 #                                 kommen aus examples/modbus_waermepumpe.yaml (Newntide R290)
 #   switch.heizstab               2 kW im Warmwasserspeicher, nur hart an/aus
 #   switch.heizkreis1_pumpe … switch.heizkreis3_pumpe
@@ -422,6 +423,29 @@ automation:
                       entity_id: number.wp_vorlauf_soll
                     data:
                       value: "{{ soll }}"
+              # Warmwasser: WP-Funktion nur in den geplanten Schritten freigeben
+              - variables:
+                  plan_ww: >
+                    {{ plan_wp and not gesperrt
+                       and state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode') == 'warmwasser' }}
+              - if:
+                  - condition: template
+                    value_template: "{{ is_state('switch.wp_warmwasser', 'on') != plan_ww }}"
+                then:
+                  - action: "switch.turn_{{ 'on' if plan_ww else 'off' }}"
+                    target:
+                      entity_id: switch.wp_warmwasser
+              - if:
+                  - condition: template
+                    value_template: >
+                      {{ (states('number.wp_ww_soll') | float(0)
+                          - state_attr('sensor.ki_heizung_plan_aktuell', 'dhw_wp_target') | float(52)) | abs >= 1 }}
+                then:
+                  - action: number.set_value
+                    target:
+                      entity_id: number.wp_ww_soll
+                    data:
+                      value: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'dhw_wp_target') | float(52) }}"
               - action: "switch.turn_{{ 'on' if (plan_stab and not gesperrt
                           and oben < states('input_number.ki_heizung_heizstab_max') | float(80)) else 'off' }}"
                 target:
@@ -457,6 +481,15 @@ automation:
           - action: switch.turn_off
             target:
               entity_id: switch.heizstab
+          # Fallback: WP regelt Warmwasser selbst (eigener Fühler, Soll 52 °C)
+          - if:
+              - condition: state
+                entity_id: switch.wp_warmwasser
+                state: "off"
+            then:
+              - action: switch.turn_on
+                target:
+                  entity_id: switch.wp_warmwasser
           - action: "switch.turn_{{ 'on' if heizen else 'off' }}"
             target:
               entity_id: [switch.heizkreis1_pumpe, switch.heizkreis2_pumpe, switch.heizkreis3_pumpe]
@@ -550,7 +583,7 @@ automation:
                      states('sensor.warmwasser_unten') | float(none)],
               'legionellen_letzte': states('input_datetime.ki_heizung_legionellen_letzte'),
               'wp_laeuft': wp_an,
-              'wp_modus': state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode'),
+              'wp_modus': 'warmwasser' if is_state('switch.wp_warmwasser', 'on') else 'puffer',
               'wp_laufzeit_min': ((now() - states.binary_sensor.wp_laeuft.last_changed).total_seconds() / 60)
                                  | round(0) if wp_an else 0,
               'wp_gesperrt_bis': sperre_bis,
