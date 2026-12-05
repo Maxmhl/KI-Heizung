@@ -35,19 +35,19 @@ def test_lock_from_home_assistant_is_respected():
 
 def test_wood_burn_needs_free_space():
     # Puffer fast voll: ein 50-kWh-Abbrand passt erst später hinein
-    cfg = OptimizerConfig(wood_price_ct_per_kwh=1.0, wood_comfort_malus_ct=0.0, wood_hours=(0, 24))
+    cfg = OptimizerConfig(wood_price_ct_per_kwh=1.0, wood_energy_factor=0.0, wood_comfort_malus=0.0, wood_hours=(0, 24))
     res = optimize(_inp(e0=145, price_ct=[60.0] * N), cfg)
     assert res.wood_start is not None
     assert res.energy_buffer.max() <= 150 + 1e-6
 
 
 def test_no_wood_while_burning():
-    cfg = OptimizerConfig(wood_price_ct_per_kwh=1.0, wood_comfort_malus_ct=0.0, wood_hours=(0, 24))
+    cfg = OptimizerConfig(wood_price_ct_per_kwh=1.0, wood_energy_factor=0.0, wood_comfort_malus=0.0, wood_hours=(0, 24))
     res = optimize(_inp(wood_burning=True), cfg)
     assert res.wood_start is None
 
 
 def test_start_penalty_reduces_switching():
-    cheap = optimize(_inp(), OptimizerConfig(wood_enabled=False, start_penalty_ct=0.0))
-    calm = optimize(_inp(), OptimizerConfig(wood_enabled=False, start_penalty_ct=200.0))
+    cheap = optimize(_inp(), OptimizerConfig(wood_enabled=False, start_penalty=0.0))
+    calm = optimize(_inp(), OptimizerConfig(wood_enabled=False, start_penalty=2000.0))
     assert calm.starts <= cheap.starts

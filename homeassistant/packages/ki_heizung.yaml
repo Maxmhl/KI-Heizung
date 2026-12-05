@@ -28,6 +28,12 @@
 #   group.ki_heizung_raeume_temp  Gruppe aller Raumtemperatur-Sensoren
 #   group.ki_heizung_lernraeume   Thermostate, die für Lernzyklen genutzt werden dürfen
 #   notify.mobile_app_handy       Benachrichtigungsdienst
+#   sensor.solcast_pv_forecast_prognose_heute / _morgen
+#                                 PV-Prognose (Solcast, Attribut detailedForecast mit
+#                                 period_start + pv_estimate in kW). Andere Quelle: unten in
+#                                 "zustand_senden" die Liste pv_quellen anpassen.
+#   sensor.batterie_soc           Ladestand der Hausbatterie in %
+#   sensor.pv_leistung            aktuelle PV-Leistung in W (für das spätere Lernen)
 # =============================================================================
 
 input_boolean:
@@ -560,7 +566,7 @@ automation:
         data:
           topic: "heizung/state"
           payload: >
-            {% set n = namespace(p=[], r=[]) %}
+            {% set n = namespace(p=[], r=[], pv=[]) %}
             {% for i in [1, 2, 3] %}
               {% set n.p = n.p + [[ states('sensor.puffer' ~ i ~ '_oben') | float(none),
                                     states('sensor.puffer' ~ i ~ '_mitte') | float(none),
@@ -569,6 +575,16 @@ automation:
             {% set n.r = [] %}
             {% for r in expand('group.ki_heizung_raeume_temp') %}
               {% set n.r = n.r + [[r.entity_id, r.state | float(none)]] %}
+            {% endfor %}
+            {% set pv_quellen = ['sensor.solcast_pv_forecast_prognose_heute',
+                                 'sensor.solcast_pv_forecast_prognose_morgen'] %}
+            {% set n.pv = [] %}
+            {% for q in pv_quellen %}
+              {% for f in state_attr(q, 'detailedForecast') or [] %}
+                {% set n.pv = n.pv + [{'t': (f.period_start | as_datetime).isoformat()
+                                            if f.period_start is string else f.period_start.isoformat(),
+                                       'kw': f.pv_estimate | float(0)}] %}
+              {% endfor %}
             {% endfor %}
             {% set wp_an = is_state('binary_sensor.wp_laeuft', 'on') %}
             {% set holz = is_state('binary_sensor.ki_heizung_holz_sperre', 'on') %}
@@ -592,5 +608,8 @@ automation:
               'uebertemperatur': is_state('binary_sensor.ki_heizung_uebertemperatur', 'on'),
               'heizstab': is_state('switch.heizstab', 'on'),
               'modus': states('sensor.ki_heizung_modus'),
-              'raeume': n.r
+              'raeume': n.r,
+              'pv_prognose': n.pv,
+              'pv_leistung_w': states('sensor.pv_leistung') | float(none),
+              'batterie_soc': states('sensor.batterie_soc') | float(none)
             } | to_json }}

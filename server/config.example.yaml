@@ -40,23 +40,35 @@ planner:
   dhw_t_cold: 12.0          # Kaltwasser
   dhw_t_wp_max: 52.0        # WP lädt nur bis hier (Effizienz)
   dhw_t_min: 45.0
-  legionella_temp: 60.0     # Hub 52 -> 60 °C macht der Heizstab in der billigsten Zeit
+  legionella_temp: 60.0
+  legionella_by: wp         # Hub 52 -> 60 °C macht die WP; "heizstab" nur als Reserve
   t_room_target: 21.0
+  base_load_kw: 0.6         # Hausverbrauch ohne WP/Heizstab (Startwert)
 
 optimizer:
   step_h: 0.25
   wp_max_kw: 32.0           # 2 x 16 kW Newntide R290, Master/Slave
   wp_min_kw: 5.0            # Annahme: kleinste stabile Leistung der Kaskade
   wp_min_run_steps: 2
-  start_penalty_ct: 5.0
+  # Zielfunktion: Effizienz und Kosten gleich gewichtet (1 kWh Strom = 21 Punkte + Preis in ct)
+  energy_weight: 21.0
+  cost_weight: 1.0
+  start_penalty: 10.0
   rod_kw: 2.0               # Heizstab 2 kW im Warmwasserspeicher
   rod_target: dhw
   wood_enabled: true
   wood_burn_kwh: 50.0
   wood_burn_h: 4.0
   wood_price_ct_per_kwh: 7.0
-  wood_comfort_malus_ct: 150.0
+  wood_energy_factor: 1.11  # kWh Holz je kWh Wärme
+  wood_comfort_malus: 150.0
   wood_hours: [7, 21]
+  # PV 24,9 kWp + Hausbatterie 30 kWh (aktiv, sobald HA eine PV-Prognose schickt)
+  feed_in_ct: 8.0           # Einspeisevergütung, TODO: echten Wert eintragen
+  battery_kwh: 30.0
+  battery_min_soc: 0.1
+  battery_max_kw: 10.0      # TODO: Lade-/Entladeleistung des Wechselrichters
+  battery_eff: 0.95
 
 house:
   ua_kw_per_k: 0.35         # Startwert, wird aus Daten gelernt

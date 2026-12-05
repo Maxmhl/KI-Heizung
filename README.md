@@ -3,7 +3,11 @@
 Selbstlernende Heizungssteuerung für Home Assistant: zwei Newntide R290 (2 × 16 kW,
 Master/Slave, Modbus RTU), 3 × 1000-l-Puffer in Reihe, Warmwasserspeicher (2 Fühler, 2-kW-Heizstab)
 (Heizstab nur an/aus), 3 Heizkreise und ein Fröling S9 (Holz, nur per Benachrichtigung "Ofen anheizen").
-Stromtarif: Octopus Wärmepumpentarif, 02–06 und 12–16 Uhr je 18 ct/kWh.
+Stromtarif: Octopus Wärmepumpentarif, 02–06 und 12–16 Uhr je 18 ct/kWh, sonst 24 ct.
+PV 24,9 kWp mit 30-kWh-Hausbatterie.
+
+Ziel: **so effizient und so günstig wie möglich heizen**. Beides ist gleich gewichtet:
+1 kWh Strom kostet im Optimierer 21 Punkte (Energie) plus den Preis in ct.
 
 Architektur und Plan: [Planungsdokument](https://claude.ai/artifact/1M3YcxQZ6GZtU68UyAQvCN)
 
@@ -28,13 +32,16 @@ HA-Automationen. Ohne gültigen Plan (`now() >= valid_until`) läuft der Fallbac
   wöchentlich nachgelernt (`dhw.py`, `learning.py`). LightGBM folgt, wenn genug Daten da sind.
 * **Optimierer:** MILP über 48 h in 15-min-Schritten mit `scipy.optimize.milp` (HiGHS):
   WP an/aus und Leistung, Heizstab, Holz-Abbrand, Strafkosten je Kompressorstart,
-  Platz im Puffer für Holz, Legionellen-Hub per Heizstab in der billigsten Zeit.
+  Platz im Puffer für Holz, Legionellen-Hub 60 °C per WP (Heizstab nur Reserve) in der
+  besten Zeit. Laden auf hohe Temperatur wird mit dem schlechteren COP bewertet.
+  Mit PV-Prognose rechnet er die Strombilanz mit: PV-Überschuss, Hausbatterie (lädt nur aus
+  PV) und Einspeisevergütung als Wert des PV-Stroms.
 
 ## MQTT-Topics
 
 | Topic | Richtung | Inhalt |
 | --- | --- | --- |
-| `heizung/state` | HA → Server | Fühler, WP-Zustand, Sperren (`wp_gesperrt_bis`, `holz_sperre`), jede Minute |
+| `heizung/state` | HA → Server | Fühler, WP-Zustand, Sperren (`wp_gesperrt_bis`, `holz_sperre`), PV-Prognose, Batterie-SoC, jede Minute |
 | `heizung/plan` | Server → HA | ganzer Plan mit Begründungen |
 | `heizung/plan/aktuell` | Server → HA | aktueller Schritt mit `valid_until` (retained) |
 | `heizung/notify` | Server → HA | "Ofen anheizen" |

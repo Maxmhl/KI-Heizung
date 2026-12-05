@@ -49,3 +49,44 @@ def test_example_config_plans_with_dhw_tank_and_octopus_windows():
     assert on, "WP muss bei -2 °C laufen"
     cheap = [s for s in on if s["price_ct"] == 18.0]
     assert len(cheap) / len(on) > 0.6
+
+
+def test_example_config_plans_with_pv_forecast_and_battery():
+    import time
+    from datetime import datetime, timedelta
+
+    from ki_heizung.optimizer import OptimizerConfig
+    from ki_heizung.planner import PlannerConfig, plan
+    from ki_heizung.rc_model import HouseHeatModel
+    from ki_heizung.tariff import TimeOfUseTariff
+
+    now = datetime.fromisoformat("2026-03-20T08:00:00+01:00")
+    # Frühlingstag: PV-Glocke um 13 Uhr mit 15 kW, heute und morgen
+    pv = []
+    for d in range(3):
+        for h in range(24):
+            t = now.replace(hour=0) + timedelta(days=d, hours=h)
+            pv.append({"t": t.isoformat(), "kw": max(0.0, 15.0 * (1 - abs(h - 13) / 6))})
+    msg = {
+        "time": now.isoformat(),
+        "outdoor": 6.0,
+        "puffer": [[45, 42, 38], [38, 35, 33], [33, 31, 30]],
+        "ww": [50.0, 42.0],
+        "pv_prognose": pv,
+        "batterie_soc": 40,
+    }
+    snap = snapshot_from_state(msg, CFG)
+    assert len(snap.pv_forecast) == 72 and snap.battery_soc_pct == 40
+    ocfg = dict(CFG["optimizer"]); ocfg["wood_hours"] = tuple(ocfg["wood_hours"])
+    t0 = time.monotonic()
+    full, res = plan(snap, TimeOfUseTariff.from_config(CFG["tariff"]), [6.0] * 48, [0.0] * 48,
+                     [0.8] * 192, HouseHeatModel(**CFG["house"]), PlannerConfig(**CFG["planner"]),
+                     OptimizerConfig(**ocfg))
+    assert time.monotonic() - t0 < 30
+    assert res.comfort_shortfall_kwh < 1e-3
+    assert res.pv_used_kwh > 0
+    assert any(r.startswith("PV:") for r in full["reasons"])
+    # Wärme soll überwiegend in den Sonnenstunden (10-16 Uhr) erzeugt werden
+    sun = sum(s["wp_enable"] for s in full["steps"] if 10 <= datetime.fromisoformat(s["start"]).hour < 16)
+    night = sum(s["wp_enable"] for s in full["steps"] if datetime.fromisoformat(s["start"]).hour < 6)
+    assert sun > night

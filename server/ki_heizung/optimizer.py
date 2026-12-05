@@ -13,9 +13,18 @@ Zustände: Energie im Puffer E und im Warmwasserspeicher W (kWh). Die Obergrenze
 von E sorgt automatisch dafür, dass vor einem geplanten Abbrand genug Platz im
 Puffer bleibt (Kollisionsschutz WP gegen Holz).
 
-Kosten: Strom (Preis / COP), Holz (ct/kWh plus Komfort-Malus je Anheizen),
-Strafkosten je Kompressorstart (gegen Jo-Jo-Pläne), hohe Strafkosten für
-Komfortverletzungen, abzüglich eines Restwerts der Energie am Horizontende.
+Zielfunktion (Energieeffizienz und Kosten gleich wichtig). Alles wird in "Punkten" bewertet:
+
+* Strom: ``energy_weight`` Punkte je kWh Strom plus ``cost_weight`` Punkte je ct.
+  Standard 21 / 1: eine kWh Strom zählt so viel wie ihr mittlerer Preis, Effizienz
+  und Kosten sind also gleich gewichtet.
+* Effizienz der Speichertemperatur: Energie, die den Puffer über das
+  Niedertemperatur-Niveau hebt, wird mit dem schlechteren COP bewertet.
+  Niedrige Vorlauf- und Speichertemperaturen werden so bevorzugt.
+* Holz: Brennstoff-Energie (``wood_energy_factor`` kWh je kWh Wärme) und Preis,
+  plus ein fester Komfort-Malus je Anheizen.
+* Strafen je Kompressorstart (gegen Jo-Jo-Pläne) und für Komfortverletzungen;
+  abzüglich eines Restwerts der Energie am Horizontende.
 """
 from __future__ import annotations
 
@@ -32,7 +41,11 @@ class OptimizerConfig:
     wp_max_kw: float = 32.0  # 2 x 16 kW Kaskade (thermisch)
     wp_min_kw: float = 5.0  # kleinste stabile Leistung der Kaskade
     wp_min_run_steps: int = 2
-    start_penalty_ct: float = 5.0
+    # Effizienz und Kosten gleich wichtig: 1 kWh Strom zählt so viel wie sein mittlerer
+    # Preis (~21 ct). Jede kWh kostet also (21 + Preis) Punkte.
+    energy_weight: float = 21.0  # Punkte je kWh Strom
+    cost_weight: float = 1.0  # Punkte je ct
+    start_penalty: float = 10.0  # Punkte je Kompressorstart
     rod_kw: float = 0.0  # 0 = kein Heizstab im Optimierer
     rod_target: str = "buffer"  # "buffer" oder "dhw"
     buffer_loss_per_h: float = 0.003  # Anteil je Stunde
@@ -41,10 +54,17 @@ class OptimizerConfig:
     wood_burn_kwh: float = 50.0  # Wärme je Abbrand in den Puffer
     wood_burn_h: float = 4.0
     wood_price_ct_per_kwh: float = 7.0
-    wood_comfort_malus_ct: float = 150.0  # "lohnt sich der Gang in den Keller?"
+    wood_energy_factor: float = 1.11  # kWh Holz je kWh Wärme (Kesselwirkungsgrad ~90 %)
+    wood_comfort_malus: float = 150.0  # Punkte: "lohnt sich der Gang in den Keller?"
     wood_lead_h: float = 1.0  # frühester Start ab jetzt
     wood_hours: tuple[int, int] = (7, 21)  # erlaubte Anheiz-Stunden (lokal)
-    comfort_penalty_ct_per_kwh: float = 500.0
+    comfort_penalty_per_kwh: float = 5000.0
+    # PV und Hausbatterie (nur wenn eine PV-Prognose übergeben wird)
+    feed_in_ct: float = 8.0  # Einspeisevergütung = Wert einer kWh PV-Überschuss
+    battery_kwh: float = 0.0
+    battery_min_soc: float = 0.1
+    battery_max_kw: float = 10.0
+    battery_eff: float = 0.95  # je Richtung
     terminal_value_factor: float = 0.9
 
 
@@ -54,7 +74,7 @@ class OptimizerInput:
     price_ct: list[float]  # je Schritt, ct/kWh Strom
     heat_demand_kw: list[float]  # Raumheizung aus dem Puffer
     dhw_demand_kw: list[float]  # Warmwasser-Zapfung (0, wenn FriWa: dann in heat_demand)
-    cop_buffer: list[float]
+    cop_buffer: list[float]  # COP beim Laden auf Niedertemperatur-Niveau
     cop_dhw: list[float]
     e0: float  # kWh Puffer jetzt
     e_min: float
@@ -68,11 +88,19 @@ class OptimizerInput:
     wood_burning: bool = False  # S9 brennt gerade: kein weiterer Abbrand
     rod_forced_steps: list[int] = field(default_factory=list)  # z. B. Legionellen-Hub
     w_required_at: dict[int, float] = field(default_factory=dict)  # Schritt -> W mindestens
+    w_cap_at: dict[int, float] = field(default_factory=dict)  # Schritt -> höhere WW-Obergrenze
+    e_low: float | None = None  # Puffer-Energie bis Niedertemperatur-Niveau
+    cop_buffer_high: list[float] | None = None  # COP oberhalb von e_low
+    pv_kw: list[float] | None = None  # PV-Prognose je Schritt; None = ohne PV-Bilanz
+    base_load_kw: list[float] | None = None  # Hausverbrauch ohne WP/Heizstab
+    battery_soc_kwh: float = 0.0
 
 
 @dataclass
 class OptimizerResult:
     status: str
+    objective: float
+    electricity_kwh: float
     cost_ct: float
     wp_on: np.ndarray
     q_buffer: np.ndarray
@@ -82,6 +110,10 @@ class OptimizerResult:
     energy_buffer: np.ndarray  # N+1
     energy_dhw: np.ndarray  # N+1
     starts: int
+    comfort_shortfall_kwh: float = 0.0  # Untergrenzen verfehlt (sollte 0 sein)
+    pv_used_kwh: float = 0.0  # PV-Strom direkt oder über die Batterie in WP/Heizstab
+    grid_import: np.ndarray | None = None
+    battery_soc: np.ndarray | None = None
 
 
 class _Idx:
@@ -110,6 +142,10 @@ def optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float = 10
     qb, qd, u, s, r, wb = (ix.add(n, N) for n in ("qb", "qd", "u", "s", "r", "wb"))
     E, W = ix.add("E", N + 1), ix.add("W", N + 1)
     slE, slW = ix.add("slE", N + 1), ix.add("slW", N + 1)
+    hiE, inc = ix.add("hiE", N + 1), ix.add("inc", N)
+    imp, exp_, ch, dis = (ix.add(n, N) for n in ("imp", "exp", "ch", "dis"))
+    soc, g = ix.add("soc", N + 1), ix.add("g", N)  # g=1: Netzbezug erlaubt, kein Laden
+    use_pv = inp.pv_kw is not None
     nv = ix.n
 
     lo = np.zeros(nv)
@@ -128,6 +164,9 @@ def optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float = 10
     w_start = min(max(inp.w0, 0.0), inp.w_cap) if has_dhw else 0.0
     lo[E.start] = hi[E.start] = e_start
     lo[W.start] = hi[W.start] = w_start
+    for t, cap in inp.w_cap_at.items():
+        if has_dhw and 0 <= t <= N:
+            hi[W.start + t] = max(hi[W.start + t], cap)
     hi[slW] = hi[slW] if has_dhw else 0.0
 
     # Sperren aus HA
@@ -222,19 +261,95 @@ def optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float = 10
     a = row(); a[wb] = 1
     add(a, 0, 1)
 
-    # Zielfunktion
+    # Hochtemperatur-Anteil des Puffers: hiE >= E - e_low, inc >= Zuwachs von hiE
+    use_tiers = inp.e_low is not None and inp.cop_buffer_high is not None
+    if use_tiers:
+        for t in range(N + 1):
+            a = row(); a[hiE.start + t] = 1; a[E.start + t] = -1
+            add(a, -inp.e_low, np.inf)
+        for t in range(N):
+            a = row(); a[inc.start + t] = 1; a[hiE.start + t + 1] = -1; a[hiE.start + t] = 1
+            add(a, 0, np.inf)
+    else:
+        hi[hiE] = 0
+        hi[inc] = 0
+
+    # Strombilanz mit PV und Batterie:
+    #   Netzbezug - Einspeisung = WP + Heizstab + Hauslast - PV + Laden - Entladen
+    # Die Batterie lädt nur aus PV (wie im Eigenverbrauchsbetrieb), entlädt jederzeit.
+    cop_b = np.maximum(1.0, np.asarray(inp.cop_buffer, float))
+    cop_d = np.maximum(1.0, np.asarray(inp.cop_dhw, float))
+    use_tiers_el = inp.e_low is not None and inp.cop_buffer_high is not None
+    if use_tiers_el:
+        cop_h = np.maximum(1.0, np.asarray(inp.cop_buffer_high, float))
+    if use_pv:
+        pv = np.asarray(_pad(inp.pv_kw, N), float)
+        base = np.asarray(_pad(inp.base_load_kw or [0.0], N), float)
+        eff = cfg.battery_eff
+        cap_b = cfg.battery_kwh
+        big_kw = cfg.wp_max_kw + cfg.rod_kw + float(base.max()) + cfg.battery_max_kw + 5.0
+        hi[exp_] = pv
+        for t in range(N):
+            hi[ch.start + t] = min(cfg.battery_max_kw, pv[t]) if cap_b > 0 else 0.0
+            hi[dis.start + t] = cfg.battery_max_kw if cap_b > 0 else 0.0
+            a = row()
+            a[imp.start + t] = 1; a[exp_.start + t] = -1; a[ch.start + t] = -1; a[dis.start + t] = 1
+            a[qb.start + t] = -1 / cop_b[t]
+            if has_dhw:
+                a[qd.start + t] = -1 / cop_d[t]
+            a[r.start + t] = -cfg.rod_kw
+            if use_tiers_el:
+                a[inc.start + t] = -max(0.0, 1 / cop_h[t] - 1 / cop_b[t]) / dt
+            add(a, base[t] - pv[t], base[t] - pv[t])
+            # Kein Laden aus dem Netz: entweder Bezug oder Laden (nur tagsüber binär)
+            if hi[ch.start + t] > 0:
+                integ[g.start + t] = 1
+                hi[g.start + t] = 1
+                a = row(); a[imp.start + t] = 1; a[g.start + t] = -big_kw
+                add(a, -np.inf, 0)
+                a = row(); a[ch.start + t] = 1; a[g.start + t] = hi[ch.start + t]
+                add(a, -np.inf, hi[ch.start + t])
+            else:
+                lo[g.start + t] = hi[g.start + t] = 1
+            a = row(); a[soc.start + t + 1] = 1; a[soc.start + t] = -1
+            a[ch.start + t] = -eff * dt; a[dis.start + t] = dt / eff
+            add(a, 0, 0)
+        lo[soc] = cfg.battery_min_soc * cap_b
+        hi[soc] = cap_b
+        s0 = min(max(inp.battery_soc_kwh, lo[soc.start]), cap_b)
+        lo[soc.start] = hi[soc.start] = s0
+    else:
+        for blk in (imp, exp_, ch, dis, soc, g):
+            hi[blk] = 0
+
+    # Zielfunktion: Punkte je kWh Strom = energy_weight + cost_weight * Preis
     c = np.zeros(nv)
     price = np.asarray(inp.price_ct, float)
-    c[qb] = price * dt / np.maximum(1.0, np.asarray(inp.cop_buffer, float))
-    if has_dhw:
-        c[qd] = price * dt / np.maximum(1.0, np.asarray(inp.cop_dhw, float))
-    c[r] = price * cfg.rod_kw * dt
-    c[s] = cfg.start_penalty_ct
-    c[wb] = cfg.wood_price_ct_per_kwh * cfg.wood_burn_kwh + cfg.wood_comfort_malus_ct
-    c[slE] = cfg.comfort_penalty_ct_per_kwh
-    c[slW] = cfg.comfort_penalty_ct_per_kwh
+    el_pts = cfg.energy_weight + cfg.cost_weight * price
+    if use_pv:
+        # Netzstrom zählt voll (Energie + Preis); PV-Strom kostet die entgangene Einspeisung
+        c[imp] = el_pts * dt
+        c[exp_] = -cfg.cost_weight * cfg.feed_in_ct * dt
+        c[soc.start + N] = -(cfg.cost_weight * cfg.feed_in_ct + 0.5 * cfg.energy_weight) * cfg.battery_eff
+    else:
+        c[qb] = el_pts * dt / cop_b
+        if has_dhw:
+            c[qd] = el_pts * dt / cop_d
+        c[r] = el_pts * cfg.rod_kw * dt
+    c[s] = cfg.start_penalty
+    c[wb] = (
+        cfg.cost_weight * cfg.wood_price_ct_per_kwh * cfg.wood_burn_kwh
+        + cfg.energy_weight * cfg.wood_energy_factor * cfg.wood_burn_kwh
+        + cfg.wood_comfort_malus
+    )
+    c[slE] = cfg.comfort_penalty_per_kwh
+    c[slW] = cfg.comfort_penalty_per_kwh
+    if use_tiers:
+        # Mehrverbrauch, wenn Wärme auf höherem Temperaturniveau eingelagert wird
+        if not use_pv:
+            c[inc] = el_pts * np.maximum(0.0, 1.0 / cop_h - 1.0 / cop_b)
     # Restwert der gespeicherten Energie am Ende (sonst leert der Plan alles)
-    unit_value = cfg.terminal_value_factor * float(np.median(price / np.maximum(1.0, inp.cop_buffer)))
+    unit_value = cfg.terminal_value_factor * float(np.median(el_pts / cop_b))
     c[E.start + N] = -unit_value
     if has_dhw:
         c[W.start + N] = -unit_value
@@ -250,9 +365,26 @@ def optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float = 10
         raise RuntimeError(f"Optimierer ohne Lösung: {res.message}")
     x = res.x
     wood = np.flatnonzero(x[wb] > 0.5)
+    el = x[qb] * dt / cop_b + (x[qd] * dt / cop_d if has_dhw else 0.0) + x[r] * cfg.rod_kw * dt
+    if use_tiers:
+        el = el + x[inc] * np.maximum(0.0, 1.0 / cop_h - 1.0 / cop_b)
+    pv_used = 0.0
+    if use_pv:
+        # Netzbezug, der auf Heizung entfällt: gesamt minus Bezug ohne Heizung (vereinfachte Zuordnung)
+        grid = x[imp] * dt
+        own = np.maximum(0.0, base - pv) * dt
+        heat_grid = np.clip(grid - own, 0.0, el)
+        pv_used = float(np.sum(el - heat_grid))
+        el_total = float(np.sum(heat_grid))
+        cost = float(np.sum(heat_grid * price))
+    else:
+        el_total = float(np.sum(el))
+        cost = float(np.sum(el * price))
     return OptimizerResult(
         status=str(res.message),
-        cost_ct=float(res.fun),
+        objective=float(res.fun),
+        electricity_kwh=el_total,
+        cost_ct=cost,
         wp_on=x[u] > 0.5,
         q_buffer=x[qb],
         q_dhw=x[qd],
@@ -261,4 +393,13 @@ def optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float = 10
         energy_buffer=x[E],
         energy_dhw=x[W],
         starts=int(round(x[s].sum())),
+        comfort_shortfall_kwh=float(x[slE].sum() + x[slW].sum()),
+        pv_used_kwh=pv_used,
+        grid_import=x[imp] if use_pv else None,
+        battery_soc=x[soc] if use_pv else None,
     )
+
+
+def _pad(vals: list[float], n: int) -> list[float]:
+    vals = list(vals) or [0.0]
+    return (vals + [vals[-1]] * n)[:n]

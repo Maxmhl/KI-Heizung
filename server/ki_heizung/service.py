@@ -51,7 +51,31 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
         wood_lock=bool(msg.get("holz_sperre")),
         manual_override_rooms=list(msg.get("manuell_raeume") or []),
         last_legionella=_dt(msg.get("legionellen_letzte"), now),
+        pv_forecast=_pv_points(msg.get("pv_prognose"), now),
+        battery_soc_pct=_num(msg.get("batterie_soc")),
     )
+
+
+def _num(v: Any) -> float | None:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _pv_points(v: Any, ref: datetime) -> list[tuple[datetime, float]]:
+    """PV-Prognose aus HA: Liste von {"t": ISO-Zeit, "kw": Leistung}.
+
+    Das HA-Paket baut sie aus Solcast (detailedForecast) oder Forecast.Solar (watts).
+    """
+    out = []
+    for p in v or []:
+        if not isinstance(p, dict):
+            continue
+        t, kw = _dt(p.get("t"), ref), _num(p.get("kw"))
+        if t is not None and kw is not None:
+            out.append((t, kw))
+    return out
 
 
 def _dt(v: Any, ref: datetime) -> datetime | None:

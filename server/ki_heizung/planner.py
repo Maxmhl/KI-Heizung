@@ -42,6 +42,8 @@ class PlantSnapshot:
     wood_lock: bool = False  # "Ich heize gleich an" aktiv
     manual_override_rooms: list[str] = field(default_factory=list)
     last_legionella: datetime | None = None
+    pv_forecast: list[tuple[datetime, float]] = field(default_factory=list)  # (Zeit, kW)
+    battery_soc_pct: float | None = None
 
 
 @dataclass
@@ -60,7 +62,9 @@ class PlannerConfig:
     dhw_t_min: float = 45.0
     legionella_temp: float = 60.0
     legionella_interval_days: float = 7.0
+    legionella_by: str = "wp"  # "wp" (effizienter) oder "heizstab" (Reserve)
     t_room_target: float = 21.0
+    base_load_kw: float = 0.6  # Hausverbrauch ohne WP/Heizstab (Startwert, später gelernt)
     model_version: str = "rc-0.1"
 
 
@@ -91,6 +95,10 @@ def plan(
     buf = snap.buffer
     e0 = buf.total_kwh(pcfg.t_return)
     e_cap = _energy(buf.volume_l, pcfg.buffer_t_max, pcfg.t_return)
+    # Niedertemperatur-Niveau: Puffer gleichmäßig auf Heizkurve + 5 K. Darüber wird mit
+    # dem schlechteren COP bei hoher Ladetemperatur gerechnet.
+    e_low = _energy(buf.volume_l, max(flow[0] + 5, pcfg.t_required_flow), pcfg.t_return)
+    cop_hi = [cop_estimate(to, pcfg.buffer_t_max) for to in t_out]
 
     has_dhw = pcfg.dhw_mode in ("speicher", "brauchwasser") and snap.dhw is not None
     if not has_dhw:
@@ -112,7 +120,13 @@ def plan(
         wp_run_steps_now=snap.wp_run_steps,
         wp_locked_steps=_steps_until(start, snap.wp_locked_until, dt, N),
         wood_burning=snap.wood_burning or snap.wood_lock,
+        e_low=min(e_low, e_cap),
+        cop_buffer_high=cop_hi,
     )
+    if snap.pv_forecast:
+        inp.pv_kw = pv_series(snap.pv_forecast, start, N, dt)
+        inp.base_load_kw = [pcfg.base_load_kw] * N
+        inp.battery_soc_kwh = (snap.battery_soc_pct or 0.0) / 100 * ocfg.battery_kwh
 
     legionella_steps: list[int] = []
     if has_dhw and snap.dhw is not None:
@@ -123,13 +137,31 @@ def plan(
         due = snap.last_legionella is None or (
             snap.now - snap.last_legionella >= timedelta(days=pcfg.legionella_interval_days)
         )
-        if pcfg.dhw_mode == "speicher" and due and ocfg.rod_kw > 0 and ocfg.rod_target == "dhw":
-            # Letzter Hub 52 -> 60 °C mit dem Heizstab in der billigsten Zeit
-            lift_kwh = _energy(v, pcfg.legionella_temp, pcfg.dhw_t_wp_max)
+        lift_kwh = _energy(v, pcfg.legionella_temp, pcfg.dhw_t_wp_max)
+        w60 = _energy(v, pcfg.legionella_temp, pcfg.dhw_t_cold)
+        day = int(24 / ocfg.step_h)
+        if pcfg.dhw_mode == "speicher" and due and pcfg.legionella_by == "wp":
+            # Hub 52 -> 60 °C mit der WP zur Zeit mit den geringsten "Punkten" je kWh Wärme
+            # (Effizienz und Preis gemeinsam), z. B. warmer Nachmittag im günstigen Fenster
+            k = max(2, math.ceil(lift_kwh / (0.5 * ocfg.wp_max_kw * ocfg.step_h)))
+            cop60 = [cop_estimate(to, pcfg.legionella_temp + 3) for to in t_out]
+            score = [(ocfg.energy_weight + ocfg.cost_weight * p) / c for p, c in zip(prices, cop60)]
+            legionella_steps = _cheapest_block(score[:day], k)
+            end = legionella_steps[-1] + 1
+            for t in legionella_steps:
+                inp.cop_dhw[t] = cop60[t]
+            # Obergrenze: während des Hubs 60 °C, danach nur so hoch, wie der Speicher
+            # durch Verluste von selbst abkühlt (kein erneutes Nachladen über 52 °C)
+            keep = 1 - ocfg.dhw_loss_per_h * ocfg.step_h
+            for t in range(legionella_steps[0] + 1, N + 1):
+                inp.w_cap_at[t] = max(inp.w_cap, w60 * keep ** max(0, t - end))
+            inp.w_required_at = {end: w60 * 0.98}
+        elif pcfg.dhw_mode == "speicher" and due and ocfg.rod_kw > 0 and ocfg.rod_target == "dhw":
+            # Reserve: Hub mit dem Heizstab in der günstigsten Zeit
             k = max(1, math.ceil(lift_kwh / (ocfg.rod_kw * ocfg.step_h)))
-            legionella_steps = _cheapest_block(prices[: int(24 / ocfg.step_h)], k)
+            legionella_steps = _cheapest_block(prices[:day], k)
             inp.rod_forced_steps = legionella_steps
-            inp.w_cap = _energy(v, pcfg.legionella_temp, pcfg.dhw_t_cold)
+            inp.w_cap = w60
             inp.w_required_at = {legionella_steps[0]: inp.w_cap - lift_kwh * 1.05}
 
     res = optimize(inp, ocfg)
@@ -150,7 +182,9 @@ def plan(
                     1,
                 ),
                 "dhw_target": pcfg.legionella_temp if t in legionella_steps else pcfg.dhw_t_wp_max,
-                "dhw_wp_target": pcfg.dhw_t_wp_max,  # WW-Soll der WP (HR 6403), Rest macht der Heizstab
+                "dhw_wp_target": pcfg.legionella_temp
+                if (t in legionella_steps and pcfg.legionella_by == "wp")
+                else pcfg.dhw_t_wp_max,  # WW-Soll der WP (HR 6403)
                 "heater_rod": bool(res.rod_on[t]),
                 "price_ct": prices[t],
                 # Test-Zyklus fürs Lernen der Gebäudeträgheit (nur wenn in HA eingeschaltet)
@@ -160,10 +194,14 @@ def plan(
 
     notes = []
     reasons = [
-        f"Kosten Horizont {res.cost_ct / 100:.2f} EUR, {res.starts} WP-Starts",
+        f"Horizont: {res.electricity_kwh:.1f} kWh Strom, {res.cost_ct / 100:.2f} EUR, {res.starts} WP-Starts",
         f"Puffer jetzt {e0:.0f} kWh von {e_cap:.0f} kWh, Reserve über {pcfg.t_required_flow:.0f} °C: "
         f"{buf.reserve_kwh(pcfg.t_required_flow, pcfg.t_return):.0f} kWh",
     ]
+    if inp.pv_kw is not None:
+        reasons.append(
+            f"PV: {sum(inp.pv_kw) * ocfg.step_h:.0f} kWh erwartet, davon {res.pv_used_kwh:.1f} kWh für Wärme"
+        )
     if res.wood_start is not None:
         when = start + res.wood_start * dt
         reasons.append(f"Holz-Abbrand geplant ab {when:%H:%M}")
@@ -177,7 +215,8 @@ def plan(
                 }
             )
     if legionella_steps:
-        reasons.append(f"Legionellen-Hub per Heizstab ab {start + legionella_steps[0] * dt:%a %H:%M}")
+        wer = "WP" if pcfg.legionella_by == "wp" else "Heizstab"
+        reasons.append(f"Legionellen-Hub per {wer} ab {start + legionella_steps[0] * dt:%a %H:%M}")
 
     full = {
         "version": PLAN_VERSION,
@@ -190,6 +229,20 @@ def plan(
         "reasons": reasons,
     }
     return full, res
+
+
+def pv_series(points: list[tuple[datetime, float]], start: datetime, n: int, dt: timedelta) -> list[float]:
+    """PV-Prognose (Zeitpunkte mit kW) linear auf die Schrittmitten interpolieren; außerhalb 0."""
+    pts = sorted(points)
+    if not pts:
+        return [0.0] * n
+    xs = [p[0].timestamp() for p in pts]
+    ys = [max(0.0, float(p[1])) for p in pts]
+    out = []
+    for i in range(n):
+        x = (start + (i + 0.5) * dt).timestamp()
+        out.append(float(np.interp(x, xs, ys, left=0.0, right=0.0)))
+    return out
 
 
 def current_step(full_plan: dict[str, Any], now: datetime) -> dict[str, Any] | None:
