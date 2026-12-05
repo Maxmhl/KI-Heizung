@@ -711,6 +711,7 @@ automation:
               'uebertemperatur': is_state('binary_sensor.ki_heizung_uebertemperatur', 'on'),
               'heizstab': is_state('switch.heizstab', 'on'),
               'modus': states('sensor.ki_heizung_modus'),
+              'sensoren_ok': is_state('binary_sensor.ki_heizung_sensoren_gueltig', 'on'),
               'raeume': n.r,
               'pv_prognose': n.pv,
               'pv_leistung_w': watt(ent('pv_leistung')) | float(none),
