@@ -705,6 +705,8 @@ automation:
               'wp_modus': 'warmwasser' if is_state('switch.wp_warmwasser', 'on') else 'puffer',
               'wp_laufzeit_min': ((now() - states.binary_sensor.wp_laeuft.last_changed).total_seconds() / 60)
                                  | round(0) if wp_an else 0,
+              'wp_stillstand_min': ((now() - states.binary_sensor.wp_laeuft.last_changed).total_seconds() / 60)
+                                   | round(0) if not wp_an else 0,
               'wp_gesperrt_bis': sperre_bis,
               'holz_sperre': holz,
               'holz_brennt': states('sensor.froeling_s9_status') in ['Anheizen', 'Heizen'],
