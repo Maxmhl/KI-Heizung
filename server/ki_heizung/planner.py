@@ -203,7 +203,7 @@ def plan(
             elif snap.wp_on and lock_steps == 0:
                 first_charge = max(2, max(0, ocfg.wp_min_run_steps - snap.wp_run_steps) + 2)
             elif lock_steps > 0:
-                first_charge = lock_steps + 2
+                first_charge = lock_steps + 1
             else:
                 first_charge = 1 if snap.wp_off_steps >= 1 else 2
             available = score[first_charge:min(day, N)]
