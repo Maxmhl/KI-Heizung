@@ -37,7 +37,7 @@ def test_example_config_plans_with_dhw_tank_and_octopus_windows():
         "time": "2026-12-05T10:00:00+01:00",
         "outdoor": -2.0,
         "puffer": [[62, 58, 52], [50, 45, 40], [38, 34, 30]],
-        "ww": [52.0, 40.0],
+        "ww": [52.0, 40.0],\n        "wp_modus": "puffer",
     }
     snap = snapshot_from_state(msg, CFG)
     assert snap.dhw is not None and snap.dhw.volume_l == 800  # Warmwasserspeicher
@@ -71,7 +71,7 @@ def test_example_config_plans_with_pv_forecast_and_battery():
         "time": now.isoformat(),
         "outdoor": 6.0,
         "puffer": [[45, 42, 38], [38, 35, 33], [33, 31, 30]],
-        "ww": [50.0, 42.0],
+        "ww": [50.0, 42.0],\n        "wp_modus": "puffer",
         "pv_prognose": pv,
         "batterie_soc": 40,
     }
