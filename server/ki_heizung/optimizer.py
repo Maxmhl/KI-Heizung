@@ -173,7 +173,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     wood_per_step = cfg.wood_burn_kwh / burn_steps
 
     ix = _Idx()
-    qb, qd, u, s, r, wb, dhw_mode, mode_change = (ix.add(n, N) for n in ("qb", "qd", "u", "s", "r", "wb", "dhw_mode", "mode_change"))
+    qb, qd, u, s, r, wb, dhw_mode = (ix.add(n, N) for n in ("qb", "qd", "u", "s", "r", "wb", "dhw_mode"))
     E, W = ix.add("E", N + 1), ix.add("W", N + 1)
     slE, slW = ix.add("slE", N + 1), ix.add("slW", N + 1)
     hiE, inc, high_level = ix.add("hiE", N + 1), ix.add("inc", N), ix.add("high_level", N + 1)
@@ -187,13 +187,12 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     lo = np.zeros(nv)
     hi = np.full(nv, np.inf)
     integ = np.zeros(nv)
-    for blk in (u, s, r, wb, dhw_mode, mode_change, high_level):
+    for blk in (u, s, r, wb, dhw_mode, high_level):
         hi[blk] = 1
         integ[blk] = 1
     hi[qb] = cfg.wp_max_kw
     hi[qd] = cfg.wp_max_kw if has_dhw else 0.0
     hi[dhw_mode] = 1.0 if has_dhw else 0.0
-    hi[mode_change] = 1.0 if has_dhw else 0.0
 
     # Zustandsgrenzen (Untergrenzen weich über Schlupf, Obergrenzen hart)
     lo[E], hi[E] = 0.0, inp.e_cap
@@ -219,6 +218,24 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         off_remaining = max(0, cfg.wp_min_off_steps - inp.wp_off_steps_now)
         for t in range(min(off_remaining, N)):
             hi[u.start + t] = 0
+    # Das Ventil bleibt während der erforderlichen Verdichter-Lauf-/Stillstands-
+    # Schutzzeit in seiner aktuellen Stellung. Danach wird ein Wechsel nur erlaubt,
+    # wenn der Verdichter im Umschaltintervall und zuvor mindestens min_off_steps
+    # vollständige Intervalle aus war.
+    if has_dhw:
+        if inp.wp_on_now:
+            first_switch_step = max(
+                inp.wp_locked_steps,
+                max(0, cfg.wp_min_run_steps - inp.wp_run_steps_now) + cfg.wp_min_off_steps,
+            )
+        else:
+            first_switch_step = max(
+                inp.wp_locked_steps,
+                max(0, cfg.wp_min_off_steps - inp.wp_off_steps_now),
+            )
+        current_mode = 1.0 if inp.dhw_mode_now else 0.0
+        for t in range(min(first_switch_step, N)):
+            lo[dhw_mode.start + t] = hi[dhw_mode.start + t] = current_mode
     # Heizstab
     if cfg.rod_kw <= 0:
         hi[r] = 0
@@ -249,11 +266,9 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         ubs.append(ub)
 
     for t in range(N):
-        # Das Umschaltventil darf nicht unter laufendem Verdichter umschalten.
-        # dhw_mode=1 bedeutet WW, dhw_mode=0 bedeutet Puffer. Bei Moduswechsel
-        # ist der Verdichter in diesem Zeitschritt zwingend aus.
+        # Exklusive hydraulische Pfade: WW-Modus sperrt den Pufferpfad,
+        # Puffermodus sperrt den WW-Pfad. Beide Pfade benötigen den Verdichter.
         m = dhw_mode.start + t
-        chg = mode_change.start + t
         a = row(); a[qb.start + t] = 1; a[m] = cfg.wp_max_kw
         add(a, -np.inf, cfg.wp_max_kw)
         a = row(); a[qb.start + t] = 1; a[u.start + t] = -cfg.wp_max_kw
@@ -262,35 +277,27 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         add(a, -np.inf, 0)
         a = row(); a[qd.start + t] = 1; a[u.start + t] = -cfg.wp_max_kw
         add(a, -np.inf, 0)
-        a = row(); a[u.start + t] = 1; a[chg] = 1
-        add(a, -np.inf, 1)
-        # Zusätzlich muss der Verdichter bereits im vorherigen Schritt aus gewesen
-        # sein. So liegt zwischen Abschalten und Ventilbewegung ein voller Schritt.
-        if t == 0 and (inp.wp_on_now or inp.wp_off_steps_now < 1):
-            a = row(); a[chg] = 1
-            add(a, 0, 0)
-        elif t > 0:
-            a = row(); a[chg] = 1; a[u.start + t - 1] = 1
-            add(a, -np.inf, 1)
-        if has_dhw:
-            if t == 0:
-                # Exaktes XOR zum aktuell gemeldeten Ventilzustand.
-                if inp.dhw_mode_now:
-                    a = row(); a[chg] = 1; a[m] = 1
-                    add(a, 1, 1)
-                else:
-                    a = row(); a[chg] = 1; a[m] = -1
-                    add(a, 0, 0)
-            else:
-                prev = dhw_mode.start + t - 1
-                a = row(); a[chg] = 1; a[m] = -1; a[prev] = 1
-                add(a, 0, np.inf)
-                a = row(); a[chg] = 1; a[m] = 1; a[prev] = -1
-                add(a, 0, np.inf)
-                a = row(); a[chg] = 1; a[m] = -1; a[prev] = -1
+        # Bei einer Modusänderung muss der Verdichter im aktuellen und in den
+        # erforderlichen vorherigen Intervallen aus sein. Die zwei Ungleichungen
+        # bilden |mode[t] - mode[t-1]| ab, ohne zusätzliche Binärvariablen.
+        if has_dhw and t == 0:
+            if inp.dhw_mode_now:
+                a = row(); a[u.start + t] = 1; a[m] = -1
                 add(a, -np.inf, 0)
-                a = row(); a[chg] = 1; a[m] = 1; a[prev] = 1
-                add(a, -np.inf, 2)
+            else:
+                a = row(); a[u.start + t] = 1; a[m] = 1
+                add(a, -np.inf, 1)
+        elif has_dhw:
+            prev = dhw_mode.start + t - 1
+            for sign in (-1.0, 1.0):
+                a = row(); a[u.start + t] = 1
+                a[m] = sign; a[prev] = -sign
+                add(a, -np.inf, 1)
+                for k in range(1, cfg.wp_min_off_steps + 1):
+                    if t - k >= 0:
+                        a = row(); a[u.start + t - k] = 1
+                        a[m] = sign; a[prev] = -sign
+                        add(a, -np.inf, 1)
         # Mindestleistung gilt für die Summe der beiden (exklusiven) Verbraucher.
         a = row(); a[qb.start + t] = 1; a[qd.start + t] = 1; a[u.start + t] = -cfg.wp_min_kw
         add(a, 0, np.inf)
@@ -365,7 +372,6 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         hi[hiE] = 0
         hi[inc] = 0
         hi[high_level] = 0
-        hi[mode_change] = 0
 
     # Strombilanz mit PV und Batterie:
     #   Netzbezug - Einspeisung = WP + Heizstab + Hauslast - PV + Laden - Entladen
@@ -548,7 +554,7 @@ def _validate_problem(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: f
     if not inp.price_ct:
         raise ValueError("Leerer Optimierungshorizont")
     n = len(inp.price_ct)
-    series = {"heat_demand_kw": inp.heat_demand_kw, "dhw_demand_kw": inp.dhw_demand_kw, "cop_buffer": inp.cop_buffer, "cop_dhw": inp.cop_dhw}
+    series = {"price_ct": inp.price_ct, "heat_demand_kw": inp.heat_demand_kw, "dhw_demand_kw": inp.dhw_demand_kw, "cop_buffer": inp.cop_buffer, "cop_dhw": inp.cop_dhw}
     if inp.cop_buffer_high is not None: series["cop_buffer_high"] = inp.cop_buffer_high
     if inp.wood_allowed is not None and len(inp.wood_allowed) != n: raise ValueError(f"wood_allowed muss exakt {n} Werte enthalten")
     if inp.pv_kw is not None: series["pv_kw"] = inp.pv_kw
