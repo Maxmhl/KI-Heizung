@@ -105,7 +105,9 @@ class SimServer:
         """Neu planen, wenn fällig. Gibt neue Benachrichtigungen zurück (Ofen anheizen)."""
         if not self.online(now):
             return None
-        if self.last_plan_at is not None and now - self.last_plan_at < self.replan and self.last_plan is not None:
+        # wie der Service: feste Taktung; ohne gültigen Plan spätestens nach 15 min neu versuchen
+        wait = self.replan if self.last_plan is not None else min(self.replan, timedelta(minutes=15))
+        if self.last_plan_at is not None and now - self.last_plan_at < wait:
             return None
         self.last_plan_at = now
         if self.state is None:

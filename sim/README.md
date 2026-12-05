@@ -62,3 +62,33 @@ Siehe [SCHNITTSTELLE.md](SCHNITTSTELLE.md) (HTTP/WebSocket für die Oberfläche,
 * WW-Hysterese der WP 5 K, eigener WW-Fühler in Speichermitte; Heiz-Hysterese 5 K auf den Rücklauf.
 * Kennlinien der Heizflächen, Mischer-Heizkurven und Hausdaten sind Schätzungen; sobald Messdaten
   da sind, in `anlage.yaml` eintragen.
+
+## Erste Befunde (Dezember 2026)
+
+Aus den ersten Läufen (`python -m ki_sim vergleich …`). Sie hängen an den Annahmen oben und
+sind Hinweise, was an der echten Anlage zu prüfen und im Server zu verbessern ist.
+
+1. **HA-Paket: Template "Plan gültig" war kaputt** (eine `}` fehlte). In echt wäre der KI-Plan
+   nie ausgeführt worden, HA wäre immer im Fallback geblieben. Behoben.
+2. **Plan "Warmwasser laden" kommt bei der WP oft nicht an.** Die Newntide lädt WW erst, wenn
+   ihr Fühler unter Soll − Hysterese liegt. Liegt er z. B. bei 49 °C (Soll 52), bleibt sie im
+   Heizbetrieb, aber mit dem WW-Vorlaufsoll des Plans (57, gekappt auf 55 °C) und lädt den
+   Puffer unnötig heiß. Schnelltest: rund 8 h je Tag "Plan WW, WP heizt Puffer", nur 48 min
+   echtes WW-Laden. Abhilfe: im Plan bei WW-Schritten `dhw_wp_target` über den aktuellen
+   Speicherwert + Hysterese setzen (oder die WP-Hysterese per Modbus klein stellen) und den
+   Heiz-Vorlauf nicht anheben.
+3. **Plan "WP an" startet die WP oft nicht.** Der Heizbetrieb startet erst bei Rücklauf
+   < Soll − 5 K; der Plan setzt Vorlauf = Heizkurve + 5 K. Der Optimierer kennt diese
+   Hysterese nicht.
+4. **Viel mehr Verdichterstarts mit KI** (Schnelltest 33 statt 4, Störungen 118 statt 28 in 3
+   Tagen). Folge aus 2 und 3 plus stündlich wechselnden Plänen.
+5. **Heizstab läuft mit KI** (1,4 bis 5 kWh in den Läufen), obwohl `legionella_by: wp`. Der
+   Optimierer nutzt ihn, wenn die WP laut Plan nicht laden kann.
+6. **Sommer im Fallback:** Liegt der Puffer über Bedarf + 8 K, schaltet der Fallback die WP-Freigabe
+   aus. Wenn "Unit aus" auch die WW-Funktion sperrt (an der Anlage prüfen), wird kein Warmwasser
+   mehr geladen: im Sommer-Szenario 6 kalte Duschen.
+7. **Heizstab-Schutz prüft den Puffer**, der Stab sitzt aber im WW-Speicher (schützt nur über das
+   Stab-Thermostat). **Notkühlung** setzt alle Thermostate auf 26 °C und nichts setzt sie zurück.
+
+Trotzdem spart die KI in den bisherigen Winterläufen 2 bis 7 % Stromkosten bei gleichem Komfort.
+Die Vergleichstabellen stehen nach jedem Lauf in `runs/<lauf>/vergleich.md`.
