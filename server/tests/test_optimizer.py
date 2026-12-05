@@ -110,8 +110,8 @@ def test_valve_change_requires_compressor_off_step():
         dhw_mode_now=False,
     )
     res = optimize(inp, OptimizerConfig(wood_enabled=False))
-    switches = np.flatnonzero(np.diff(np.r_[False, res.dhw_mode.astype(bool)]))
-    assert len(switches) >= 1
+    switches = [t for t in range(N) if res.dhw_mode[t] != (False if t == 0 else res.dhw_mode[t - 1])]
+    assert switches
     assert not res.wp_on[switches[0]]
 
 
@@ -128,8 +128,8 @@ def test_valve_does_not_change_during_minimum_compressor_run():
     )
     res = optimize(inp, OptimizerConfig(wood_enabled=False, wp_min_run_steps=2))
     assert not res.dhw_mode[:2].any()
-    switches = np.flatnonzero(np.diff(np.r_[False, res.dhw_mode.astype(bool)]))
-    assert len(switches) >= 1
+    switches = [t for t in range(N) if res.dhw_mode[t] != (False if t == 0 else res.dhw_mode[t - 1])]
+    assert switches
     assert switches[0] >= 2
     assert not res.wp_on[switches[0]]
     assert not res.wp_on[switches[0] - 1]
