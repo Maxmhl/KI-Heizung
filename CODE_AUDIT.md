@@ -31,6 +31,7 @@ Die Positivteil-Funktion `max(E - e_low, 0)` ist jetzt exakt linearisiert. Der S
 - Außentemperatur, Verdichterstatus, Ventilposition und Zeitstempel müssen valide sein.
 - Der Server erstellt keinen neuen Plan aus einem älteren als 180 Sekunden oder deutlich in der Zukunft liegenden HA-Zustand.
 - Ein fehlender Batterie-SoC verhindert eine PV-/Batterie-Optimierung, wenn eine Batterie konfiguriert ist.
+- Der Server verlangt zusätzlich das von Home Assistant gemeldete Sensor-Gesundheitssignal und trainiert Lernprofile nicht aus fehlerhaften Messzyklen.
 - Puffer-Schichttemperaturen und Volumina werden ebenfalls validiert.
 
 ### 5. Home-Assistant-Schutzschicht
@@ -42,7 +43,7 @@ Die Positivteil-Funktion `max(E - e_low, 0)` ist jetzt exakt linearisiert. Der S
 ### 6. Zeit und Sommer-/Winterzeit
 - Eine konfigurierbare IANA-Zeitzone (`timezone: Europe/Berlin`) wird im Beispiel ergänzt.
 - Zeitstempel werden in diese Zeitzone überführt.
-- Planungsschritte, Tarifserien, PV-Interpolation, Sperrzeiten und aktuelle Schritte verwenden verstrichene Zeit statt einfacher lokaler Wandzeit.
+- Planungsschritte, Tarifserien, Wetter-/PV-Interpolation, Lernprofile, Sperrzeiten und aktuelle Schritte verwenden verstrichene Zeit statt einfacher lokaler Wandzeit.
 - Holz-Zeitfenster werden pro Schritt mit dem tatsächlichen lokalen Datum/Uhrzeit berechnet.
 - Tests decken die übersprungene und die doppelte Stunde der DST-Umstellung ab.
 
