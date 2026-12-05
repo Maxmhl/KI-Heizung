@@ -258,24 +258,25 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         add(a, -np.inf, 0)
         a = row(); a[u.start + t] = 1; a[chg] = 1
         add(a, -np.inf, 1)
-        if t == 0:
-            # Exaktes XOR zum aktuell gemeldeten Ventilzustand.
-            if inp.dhw_mode_now:
-                a = row(); a[chg] = 1; a[m] = 1
-                add(a, 1, 1)
+        if has_dhw:
+            if t == 0:
+                # Exaktes XOR zum aktuell gemeldeten Ventilzustand.
+                if inp.dhw_mode_now:
+                    a = row(); a[chg] = 1; a[m] = 1
+                    add(a, 1, 1)
+                else:
+                    a = row(); a[chg] = 1; a[m] = -1
+                    add(a, 0, 0)
             else:
-                a = row(); a[chg] = 1; a[m] = -1
-                add(a, 0, 0)
-        else:
-            prev = dhw_mode.start + t - 1
-            a = row(); a[chg] = 1; a[m] = -1; a[prev] = 1
-            add(a, 0, np.inf)
-            a = row(); a[chg] = 1; a[m] = 1; a[prev] = -1
-            add(a, 0, np.inf)
-            a = row(); a[chg] = 1; a[m] = -1; a[prev] = -1
-            add(a, -np.inf, 0)
-            a = row(); a[chg] = 1; a[m] = 1; a[prev] = 1
-            add(a, -np.inf, 2)
+                prev = dhw_mode.start + t - 1
+                a = row(); a[chg] = 1; a[m] = -1; a[prev] = 1
+                add(a, 0, np.inf)
+                a = row(); a[chg] = 1; a[m] = 1; a[prev] = -1
+                add(a, 0, np.inf)
+                a = row(); a[chg] = 1; a[m] = -1; a[prev] = -1
+                add(a, -np.inf, 0)
+                a = row(); a[chg] = 1; a[m] = 1; a[prev] = 1
+                add(a, -np.inf, 2)
         # Mindestleistung gilt für die Summe der beiden (exklusiven) Verbraucher.
         a = row(); a[qb.start + t] = 1; a[qd.start + t] = 1; a[u.start + t] = -cfg.wp_min_kw
         add(a, 0, np.inf)
