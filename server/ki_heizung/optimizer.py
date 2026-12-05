@@ -72,6 +72,10 @@ class OptimizerConfig:
     battery_ems_h: float = 12.0  # so weit voraus wird die Eigenregelung exakt (binär) nachgebildet
     terminal_value_factor: float = 0.9
     max_comfort_shortfall_kwh: float = 0.25  # darüber keinen Stellplan veröffentlichen
+    # True: Ventil nur bei stehendem Verdichter (externes Ventil, HA schaltet).
+    # False: Die Newntide steuert das Ventil mit ihrer WW-Funktion selbst (Normalfall).
+    valve_switch_needs_stop: bool = True
+    max_mip_gap: float = 0.05  # bei Zeitlimit: Lösung annehmen, wenn höchstens 5 % vom Optimum entfernt
 
 
 @dataclass
@@ -190,6 +194,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     for blk in (u, s, r, wb, dhw_mode, mode_change, high_level):
         hi[blk] = 1
         integ[blk] = 1
+    integ[mode_change] = 0  # folgt aus dhw_mode, siehe unten
     hi[qb] = cfg.wp_max_kw
     hi[qd] = cfg.wp_max_kw if has_dhw else 0.0
     hi[dhw_mode] = 1.0 if has_dhw else 0.0
@@ -262,16 +267,17 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         add(a, -np.inf, 0)
         a = row(); a[qd.start + t] = 1; a[u.start + t] = -cfg.wp_max_kw
         add(a, -np.inf, 0)
-        a = row(); a[u.start + t] = 1; a[chg] = 1
-        add(a, -np.inf, 1)
-        # Zusätzlich muss der Verdichter bereits im vorherigen Schritt aus gewesen
-        # sein. So liegt zwischen Abschalten und Ventilbewegung ein voller Schritt.
-        if t == 0 and (inp.wp_on_now or inp.wp_off_steps_now < 1):
-            a = row(); a[chg] = 1
-            add(a, 0, 0)
-        elif t > 0:
-            a = row(); a[chg] = 1; a[u.start + t - 1] = 1
+        if cfg.valve_switch_needs_stop:
+            a = row(); a[u.start + t] = 1; a[chg] = 1
             add(a, -np.inf, 1)
+            # Zusätzlich muss der Verdichter bereits im vorherigen Schritt aus gewesen
+            # sein. So liegt zwischen Abschalten und Ventilbewegung ein voller Schritt.
+            if t == 0 and (inp.wp_on_now or inp.wp_off_steps_now < 1):
+                a = row(); a[chg] = 1
+                add(a, 0, 0)
+            elif t > 0:
+                a = row(); a[chg] = 1; a[u.start + t - 1] = 1
+                add(a, -np.inf, 1)
         if has_dhw:
             if t == 0:
                 # Exaktes XOR zum aktuell gemeldeten Ventilzustand.
@@ -282,15 +288,13 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
                     a = row(); a[chg] = 1; a[m] = -1
                     add(a, 0, 0)
             else:
+                # chg >= |m_t - m_{t-1}| genügt: chg schränkt nur ein (Verdichter aus),
+                # deshalb setzt der Solver es nie unnötig auf 1. chg ist stetig.
                 prev = dhw_mode.start + t - 1
                 a = row(); a[chg] = 1; a[m] = -1; a[prev] = 1
                 add(a, 0, np.inf)
                 a = row(); a[chg] = 1; a[m] = 1; a[prev] = -1
                 add(a, 0, np.inf)
-                a = row(); a[chg] = 1; a[m] = -1; a[prev] = -1
-                add(a, -np.inf, 0)
-                a = row(); a[chg] = 1; a[m] = 1; a[prev] = 1
-                add(a, -np.inf, 2)
         # Mindestleistung gilt für die Summe der beiden (exklusiven) Verbraucher.
         a = row(); a[qb.start + t] = 1; a[qd.start + t] = 1; a[u.start + t] = -cfg.wp_min_kw
         add(a, 0, np.inf)
@@ -365,7 +369,6 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         hi[hiE] = 0
         hi[inc] = 0
         hi[high_level] = 0
-        hi[mode_change] = 0
 
     # Strombilanz mit PV und Batterie:
     #   Netzbezug - Einspeisung = WP + Heizstab + Hauslast - PV + Laden - Entladen
@@ -439,6 +442,9 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         lo[soc] = cfg.battery_min_soc * cap_b
         hi[soc] = cap_b
         s0 = min(max(inp.battery_soc_kwh, 0.0), cap_b)
+        # Liegt der SoC schon unter dem Mindest-SoC (Victron im Winter), entlädt die Batterie
+        # nicht weiter, darf aber auch nicht sofort auf den Mindest-SoC springen müssen.
+        lo[soc] = min(lo[soc.start], s0)
         # Den gemessenen Start-SoC niemals künstlich auf den Mindest-SoC anheben.
         # Falls er darunter liegt, muss das Modell die reale Unterdeckung abbilden.
         lo[soc.start] = hi[soc.start] = s0
@@ -469,6 +475,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
             c[qd] = el_pts * dt / cop_d
         c[r] = el_pts * cfg.rod_kw * dt
     c[s] = cfg.start_penalty
+    c[mode_change] = 0.01  # Symmetrie brechen: Ventil nicht grundlos umstellen
     c[wb] = (
         cfg.cost_weight * cfg.wood_price_ct_per_kwh * cfg.wood_burn_kwh
         + cfg.energy_weight * cfg.wood_energy_factor * cfg.wood_burn_kwh
@@ -493,8 +500,10 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         bounds=Bounds(lo, hi),
         options={"time_limit": time_limit_s, "mip_rel_gap": 0.01},
     )
-    # Nur optimale Lösungen werden an die Anlagensteuerung gegeben.
-    if res.status != 0 or res.x is None or res.fun is None:
+    # Optimal oder, bei Zeitlimit, eine zulässige Lösung mit nachweislich kleiner Lücke zum Optimum.
+    gap = getattr(res, "mip_gap", None)
+    good_enough = res.status == 1 and res.x is not None and gap is not None and gap <= cfg.max_mip_gap
+    if (res.status != 0 and not good_enough) or res.x is None or res.fun is None:
         raise RuntimeError(f"Optimierer nicht optimal/ohne Lösung (Status {res.status}): {res.message}")
     if not np.all(np.isfinite(res.x)) or not math.isfinite(float(res.fun)):
         raise RuntimeError("Optimierer lieferte nicht-endliche Variablen oder Zielfunktion")
@@ -548,7 +557,7 @@ def _validate_problem(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: f
     if not inp.price_ct:
         raise ValueError("Leerer Optimierungshorizont")
     n = len(inp.price_ct)
-    series = {"heat_demand_kw": inp.heat_demand_kw, "dhw_demand_kw": inp.dhw_demand_kw, "cop_buffer": inp.cop_buffer, "cop_dhw": inp.cop_dhw}
+    series = {"price_ct": inp.price_ct, "heat_demand_kw": inp.heat_demand_kw, "dhw_demand_kw": inp.dhw_demand_kw, "cop_buffer": inp.cop_buffer, "cop_dhw": inp.cop_dhw}
     if inp.cop_buffer_high is not None: series["cop_buffer_high"] = inp.cop_buffer_high
     if inp.wood_allowed is not None and len(inp.wood_allowed) != n: raise ValueError(f"wood_allowed muss exakt {n} Werte enthalten")
     if inp.pv_kw is not None: series["pv_kw"] = inp.pv_kw
