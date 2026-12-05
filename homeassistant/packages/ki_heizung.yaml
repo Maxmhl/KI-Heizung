@@ -271,7 +271,9 @@ template:
               {% set ns.ok = false %}
             {% endif %}
           {% endfor %}
-          {{ ns.ok }}
+          {{ ns.ok
+             and states('switch.wp_warmwasser') in ['on', 'off']
+             and states('binary_sensor.wp_laeuft') in ['on', 'off'] }}
 
       - name: "KI-Heizung Übertemperatur"
         unique_id: ki_heizung_uebertemperatur
