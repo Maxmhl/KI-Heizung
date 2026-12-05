@@ -59,6 +59,7 @@ optimizer:
   wp_max_kw: 32.0           # 2 x 16 kW Newntide R290, Master/Slave
   wp_min_kw: 5.0            # Annahme: kleinste stabile Leistung der Kaskade
   wp_min_run_steps: 2
+  wp_min_off_steps: 1       # 15 min Mindeststillstand; anhand Herstellerangabe anpassen
   # Zielfunktion: Effizienz und Kosten gleich gewichtet (1 kWh Strom = 21 Punkte + Preis in ct)
   energy_weight: 21.0
   cost_weight: 1.0
