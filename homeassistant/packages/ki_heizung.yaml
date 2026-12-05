@@ -233,12 +233,19 @@ template:
           {% else %}fallback{% endif %}
 
   - binary_sensor:
-      # Plan gilt nur bis valid_until – eine veraltete (retained) Nachricht wird ignoriert
+      # Plan gilt nur mit passender Schema-Version, vollständigen Befehlen und Ablaufzeit.
       - name: "KI-Heizung Plan gültig"
         unique_id: ki_heizung_plan_gueltig
         state: >
-          {% set vu = states('sensor.ki_heizung_plan_aktuell') %}
-          {{ vu not in ['unknown', 'unavailable'] and now() < as_datetime(vu) }}
+          {% set vu = as_datetime(states('sensor.ki_heizung_plan_aktuell'), none) %}
+          {% set mode = state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode') %}
+          {{ vu is not none and now() < vu
+             and state_attr('sensor.ki_heizung_plan_aktuell', 'version') | int(-1) == 2
+             and state_attr('sensor.ki_heizung_plan_aktuell', 'wp_enable') in [true, false]
+             and mode in ['puffer', 'warmwasser']
+             and is_number(state_attr('sensor.ki_heizung_plan_aktuell', 'wp_flow_setpoint'))
+             and is_number(state_attr('sensor.ki_heizung_plan_aktuell', 'dhw_wp_target'))
+             and state_attr('sensor.ki_heizung_plan_aktuell', 'heater_rod') in [true, false] }
 
       - name: "KI-Heizung Holz-Sperre"
         unique_id: ki_heizung_holz_sperre
@@ -309,6 +316,12 @@ automation:
       - trigger: state
         entity_id: binary_sensor.ki_heizung_sensoren_gueltig
         to: "off"
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.ki_heizung_sensoren_gueltig
+        state: "off"
     actions:
       - action: switch.turn_off
         target:
