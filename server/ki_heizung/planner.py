@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import numpy as np
@@ -93,9 +93,28 @@ def plan(
         raise ValueError("Außentemperatur fehlt oder liegt außerhalb des plausiblen Bereichs")
     if pcfg.dhw_mode not in ("speicher", "brauchwasser", "friwa"):
         raise ValueError("Unbekannter dhw_mode")
+    if pcfg.dhw_mode in ("speicher", "brauchwasser") and snap.dhw is None:
+        raise ValueError("Warmwasserspeicher-Modus aktiv, aber keine gültigen WW-Fühlerdaten vorhanden")
+    if snap.wp_locked_until is not None and (
+        snap.wp_locked_until.tzinfo is None or snap.wp_locked_until.utcoffset() is None
+    ):
+        raise ValueError("wp_locked_until muss zeitzonenbewusst sein")
+    if snap.last_legionella is not None and (
+        snap.last_legionella.tzinfo is None or snap.last_legionella.utcoffset() is None
+    ):
+        raise ValueError("last_legionella muss zeitzonenbewusst sein")
+    if snap.pv_forecast and ocfg.battery_kwh > 0 and snap.battery_soc_pct is None:
+        raise ValueError("Batterie-SoC fehlt – keine belastbare PV/Batterie-Optimierung möglich")
+    for series_name, values in (("t_out_forecast", t_out_forecast), ("solar_forecast", solar_forecast),
+                                ("dhw_profile_kw", dhw_profile_kw)):
+        if any(not math.isfinite(float(v)) for v in values):
+            raise ValueError(f"{series_name} enthält NaN/Inf")
+    if any(float(v) < 0 for v in solar_forecast + dhw_profile_kw):
+        raise ValueError("Solar- und Warmwasserprognosen dürfen nicht negativ sein")
     dt = timedelta(hours=ocfg.step_h)
     N = int(round(ratio))
     start = _floor(snap.now, dt)
+    wood_allowed = [pcfg_time_allowed(_plus_elapsed(start, t * dt), ocfg.wood_hours) for t in range(N)]
     prices = tariff.series(start, N, dt)
     t_out = _fit_len(t_out_forecast, N, snap.t_out)
     solar = _fit_len(solar_forecast, N, 0.0)
@@ -134,6 +153,7 @@ def plan(
         wp_run_steps_now=snap.wp_run_steps,
         wp_locked_steps=_steps_until(start, snap.wp_locked_until, dt, N),
         wood_burning=snap.wood_burning or snap.wood_lock,
+        wood_allowed=wood_allowed,
         e_low=min(e_low, e_cap),
         cop_buffer_high=cop_hi,
     )
@@ -185,7 +205,7 @@ def plan(
         to_dhw = has_dhw and res.q_dhw[t] > res.q_buffer[t]
         steps.append(
             {
-                "start": (start + t * dt).isoformat(),
+                "start": _plus_elapsed(start, t * dt).isoformat(),
                 "wp_enable": bool(res.wp_on[t]),
                 "wp_mode": "warmwasser" if to_dhw else "puffer",
                 "wp_power_kw": round(float(res.q_buffer[t] + res.q_dhw[t]), 1),
@@ -217,7 +237,7 @@ def plan(
             f"PV: {sum(inp.pv_kw) * ocfg.step_h:.0f} kWh erwartet, davon {res.pv_used_kwh:.1f} kWh für Wärme"
         )
     if res.wood_start is not None:
-        when = start + res.wood_start * dt
+        when = _plus_elapsed(start, res.wood_start * dt)
         reasons.append(f"Holz-Abbrand geplant ab {when:%H:%M}")
         if when - snap.now <= timedelta(hours=3):
             notes.append(
@@ -230,12 +250,12 @@ def plan(
             )
     if legionella_steps:
         wer = "WP" if pcfg.legionella_by == "wp" else "Heizstab"
-        reasons.append(f"Legionellen-Hub per {wer} ab {start + legionella_steps[0] * dt:%a %H:%M}")
+        reasons.append(f"Legionellen-Hub per {wer} ab {_plus_elapsed(start, legionella_steps[0] * dt):%a %H:%M}")
 
     full = {
         "version": PLAN_VERSION,
         "created": snap.now.isoformat(),
-        "valid_until": (start + N * dt).isoformat(),
+        "valid_until": _plus_elapsed(start, N * dt).isoformat(),
         "model_version": pcfg.model_version,
         "step_minutes": int(ocfg.step_h * 60),
         "steps": steps,
@@ -250,10 +270,6 @@ def pv_series(points: list[tuple[datetime, float]], start: datetime, n: int, dt:
     pts = sorted(points)
     if any(t.tzinfo is None or t.utcoffset() is None for t, _ in pts):
         raise ValueError("PV-Zeitpunkte müssen zeitzonenbewusst sein")
-    if any(t.utcoffset() != start.utcoffset() and t.tzinfo == start.tzinfo for t, _ in pts):
-        # Bei echten ZoneInfo-Zonen kann sich der UTC-Offset innerhalb des Horizonts
-        # ändern; das ist zulässig. Der Vergleich dient nur als Hinweis, kein Reject.
-        pass
     if any(not math.isfinite(float(v)) or float(v) < 0 for _, v in pts):
         raise ValueError("PV-Prognose enthält ungültige Leistungen")
     if not pts:
@@ -262,7 +278,7 @@ def pv_series(points: list[tuple[datetime, float]], start: datetime, n: int, dt:
     ys = [max(0.0, float(p[1])) for p in pts]
     out = []
     for i in range(n):
-        x = (start + (i + 0.5) * dt).timestamp()
+        x = _plus_elapsed(start, (i + 0.5) * dt).timestamp()
         out.append(float(np.interp(x, xs, ys, left=0.0, right=0.0)))
     return out
 
@@ -270,11 +286,13 @@ def pv_series(points: list[tuple[datetime, float]], start: datetime, n: int, dt:
 def current_step(full_plan: dict[str, Any], now: datetime) -> dict[str, Any] | None:
     """Der gerade gültige Schritt mit eigenem valid_until (Schrittende + 5 min)."""
     step_len = timedelta(minutes=full_plan["step_minutes"])
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("current_step benötigt einen zeitzonenbewussten Zeitpunkt")
     for s in full_plan["steps"]:
         st = datetime.fromisoformat(s["start"])
-        if st <= now < st + step_len:
+        if st <= now < _plus_elapsed(st, step_len):
             out = dict(s)
-            out["valid_until"] = (st + step_len + GRACE).isoformat()
+            out["valid_until"] = _plus_elapsed(st, step_len + GRACE).isoformat()
             out["model_version"] = full_plan["model_version"]
             return out
     return None
@@ -295,9 +313,24 @@ def _floor(t: datetime, step: timedelta) -> datetime:
 
 
 def _steps_until(start: datetime, until: datetime | None, dt: timedelta, n: int) -> int:
-    if until is None or until <= start:
+    if until is None:
         return 0
-    return min(n, math.ceil((until - start) / dt))
+    if until.tzinfo is None or until.utcoffset() is None:
+        raise ValueError("Sperrzeit muss zeitzonenbewusst sein")
+    seconds = until.timestamp() - start.timestamp()
+    if seconds <= 0:
+        return 0
+    return min(n, math.ceil(seconds / dt.total_seconds()))
+
+
+def _plus_elapsed(start: datetime, delta: timedelta) -> datetime:
+    """Add real elapsed time, not wall-clock time across DST transitions."""
+    return (start.astimezone(timezone.utc) + delta).astimezone(start.tzinfo)
+
+
+def pcfg_time_allowed(moment: datetime, wood_hours: tuple[int, int]) -> bool:
+    hour = moment.hour + moment.minute / 60
+    return wood_hours[0] <= hour < wood_hours[1]
 
 
 def _fit_len(vals: list[float], n: int, default: float) -> list[float]:
