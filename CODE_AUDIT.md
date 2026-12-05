@@ -8,7 +8,7 @@ Basis: Repository-Stand vor Audit-Änderungen `d4f1843724cb8a27702bdeb9c5645af35
 ### 1. Wärmepumpen-Umschaltventil und exklusive Betriebsarten
 - Der MILP-Optimierer kann pro Zeitschritt nur Puffer **oder** Warmwasser laden.
 - Die aktuelle Ventilposition wird aus Home Assistant übernommen.
-- Ein Ventilwechsel erzwingt einen vollständigen vorherigen Verdichter-Aus-Schritt und bleibt auch während des Umschalt-Schritts aus. Erst im Folgeschritt darf die Wärmepumpe im neuen Modus starten.
+- Ein Ventilwechsel erzwingt einen vollständigen vorherigen Verdichter-Aus-Schritt (Stillstandszeit kommt aus HA) und bleibt auch während des Umschalt-Schritts aus. Erst im Folgeschritt darf die Wärmepumpe im neuen Modus starten.
 - Ein laufender Verdichter bleibt während seiner modellierten Mindestlaufzeit im bisherigen Modus.
 - Der Planner übernimmt den Modus direkt aus der binären Optimierung und leitet ihn nicht mehr aus einem Leistungsvergleich ab.
 
