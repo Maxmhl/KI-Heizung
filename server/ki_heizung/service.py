@@ -44,6 +44,9 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
     if now.tzinfo is None or now.utcoffset() is None:
         _LOGGER.error("Zustandszeitstempel ohne Zeitzone – kein Plan")
         return None
+    if msg.get("sensoren_ok") is not True:
+        _LOGGER.error("Home Assistant meldet ungültige Anlagenfühler – kein Plan")
+        return None
     outdoor = _num(msg.get("outdoor"))
     if outdoor is None or not -60 <= outdoor <= 60:
         _LOGGER.error("Außentemperatur fehlt oder ist unplausibel – kein Plan")
