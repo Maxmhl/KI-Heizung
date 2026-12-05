@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -29,7 +30,8 @@ class DhwProfile:
         """events: (Zeitpunkt, kWh) einer abgeschlossenen Woche."""
         week = [0.0] * 168
         for t, kwh in events:
-            week[self.slot(t)] += kwh
+            if math.isfinite(kwh) and 0 <= kwh <= 80:
+                week[self.slot(t)] += kwh
         a = 1.0 if self.weeks_seen == 0 else self.alpha
         self.kwh_per_hour = [(1 - a) * old + a * new for old, new in zip(self.kwh_per_hour, week)]
         self.weeks_seen += 1
@@ -46,7 +48,11 @@ class DhwProfile:
         if not path.exists():
             return cls()
         d = json.loads(path.read_text())
-        return cls(kwh_per_hour=d["kwh_per_hour"], weeks_seen=d["weeks_seen"])
+        values = [float(v) for v in d["kwh_per_hour"]]
+        weeks = int(d["weeks_seen"])
+        if len(values) != 168 or any(not math.isfinite(v) or v < 0 for v in values) or weeks < 0:
+            raise ValueError(f"Ungültiges Warmwasser-Lernprofil: {path}")
+        return cls(kwh_per_hour=values, weeks_seen=weeks)
 
 
 @dataclass
@@ -89,6 +95,8 @@ class BaseLoadProfile:
     samples: list[int] = field(default_factory=lambda: [0] * 168)
 
     def update(self, t: datetime, kw: float) -> None:
+        if not math.isfinite(kw) or not 0 <= kw <= 100:
+            raise ValueError("Hausgrundlast außerhalb des plausiblen Bereichs")
         i = DhwProfile.slot(t)
         if self.samples[i] == 0:
             self.kw[i] = kw
@@ -112,7 +120,13 @@ class BaseLoadProfile:
         if not path.exists():
             return cls(default_kw=default_kw)
         d = json.loads(path.read_text())
-        return cls(default_kw=default_kw, kw=d["kw"], samples=d["samples"])
+        values = [float(v) for v in d["kw"]]
+        samples = [int(v) for v in d["samples"]]
+        if (len(values) != 168 or len(samples) != 168
+                or any(not math.isfinite(v) or v < 0 or v > 100 for v in values)
+                or any(v < 0 for v in samples)):
+            raise ValueError(f"Ungültiges Hausgrundlast-Lernprofil: {path}")
+        return cls(default_kw=default_kw, kw=values, samples=samples)
 
 
 def base_load_from_state(msg: dict, rod_kw: float = 2.0) -> float | None:
