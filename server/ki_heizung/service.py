@@ -124,7 +124,7 @@ def _dt(v: Any, ref: datetime) -> datetime | None:
         return None
     try:
         t = datetime.fromisoformat(v)
-    except ValueError:
+    except (TypeError, ValueError):
         return None
     return t.replace(tzinfo=ref.tzinfo) if t.tzinfo is None else t
 
@@ -187,7 +187,13 @@ class Service:
         kw = base_load_from_state(payload, self.ocfg.rod_kw)
         if kw is None:
             return
-        self.base_load.update(datetime.fromisoformat(payload["time"]), kw)
+        try:
+            timestamp = datetime.fromisoformat(payload["time"])
+        except (KeyError, TypeError, ValueError):
+            return
+        if timestamp.tzinfo is None or timestamp.utcoffset() is None or not math.isfinite(kw):
+            return
+        self.base_load.update(timestamp, kw)
         if sum(self.base_load.samples) % 60 == 0:
             self.base_load.save(self.data_dir / "base_load.json")
 
@@ -211,7 +217,14 @@ class Service:
         charging = bool(payload.get("heizstab")) or (
             bool(payload.get("wp_laeuft")) and payload.get("wp_modus") == "warmwasser"
         )
-        ev = self.draw_detector.update(datetime.fromisoformat(payload["time"]), ww[0], ww[-1], charging)
+        try:
+            timestamp = datetime.fromisoformat(payload["time"])
+            top, bottom = _num(ww[0]), _num(ww[-1])
+        except (KeyError, TypeError, ValueError):
+            return
+        if timestamp.tzinfo is None or timestamp.utcoffset() is None or top is None or bottom is None:
+            return
+        ev = self.draw_detector.update(timestamp, top, bottom, charging)
         if ev:
             self.dhw_events.append((ev.start, ev.energy_kwh))
             self._log_jsonl(
