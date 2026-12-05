@@ -35,6 +35,7 @@
     </select>
   </label>
   <div class="conn" id="conn" role="status"><span class="dot"></span><span>offline</span></div>
+  <div class="mut small" id="busy" role="status" hidden>Simulator rechnet, Befehl wartet …</div>
 </header>
 
 <div class="banner" id="banner" hidden></div>
@@ -112,7 +113,7 @@
     <div class="scroll">
       <table>
         <thead><tr><th>Kreis</th><th>Raum</th><th>Heizfläche</th><th class="r">Ist</th><th class="r">Soll</th>
-          <th class="r">Ventil</th><th class="r">Leistung</th><th class="r">Vorlauf</th><th class="r">Rücklauf</th><th class="r">Mischer</th><th>Pumpe</th></tr></thead>
+          <th class="r">Ventil</th><th class="r">Leistung</th><th class="r">Vorlauf</th><th class="r">Rücklauf</th><th class="r">Mischer-Soll</th><th>Pumpe</th></tr></thead>
         <tbody id="rooms"></tbody>
       </table>
     </div>

@@ -93,3 +93,4 @@ td { border-top: 1px solid var(--line); padding: 6px 8px; white-space: nowrap; }
 .log .bad { color: var(--bad); }
 .params { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; margin-top: 8px; font-size: 13px; }
 summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; color: var(--mut); }
+body.busy .btn, body.busy .seg button { cursor: progress; }

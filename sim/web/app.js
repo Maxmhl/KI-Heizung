@@ -137,7 +137,7 @@ function diffForLog(prev, s) {
   if (s.scenario && s.scenario !== prev.scenario) log(`Szenario: ${s.scenario}`);
   if (s.controller && s.controller !== prev.controller) log(`Regler: ${s.controller === 'ki' ? 'KI-Server' : 'Fallback'}`);
   // Meldungen, die der Simulator selbst liefert
-  for (const e of s.log || []) if (!logEntries.some((x) => x.t === e.t && x.text === e.text)) log(e.text, e.level || '', e.t);
+  for (const e of s.log || []) if (!logEntries.some((x) => x.t === e.t && x.text === e.text)) log(e.text, { warn: 'warn', error: 'bad' }[e.level] || '', e.t);
 }
 
 // ------------------------------------------------------------------ Rendern
@@ -204,7 +204,7 @@ function renderSchema(s) {
 
   $('circuits').replaceChildren(...(s.circuits || []).map((c, i) => node(c.name || `Heizkreis ${c.id ?? i + 1}`, [
     h('span', { class: 'num' }, `${fmt(c.flow, 1)} / ${fmt(c.ret, 1)} °C`),
-    h('span', { class: 'mut' }, `Pumpe ${c.pump ? 'an' : 'aus'} · Mischer ${fmt(isNum(c.mixer) && c.mixer <= 1 ? c.mixer * 100 : c.mixer, 0, '%')}`),
+    h('span', { class: 'mut' }, `Pumpe ${c.pump ? 'an' : 'aus'} · Mischer-Soll ${fmt(c.mixer, 1, '°C')}`),
     ...(c.rooms || []).flatMap((r) => [
       h('div', { class: 'row small' }, h('span', {}, r.name || r.id), h('span', { class: 'num' }, `${fmt(r.t, 1)} `, h('span', { class: 'mut' }, `/ ${fmt(r.target, 1)}`))),
       h('div', { class: 'bar', title: `Ventil ${fmt(pct(r.valve), 0, '%')}` }, h('div', { style: `width:${Math.max(0, Math.min(100, pct(r.valve) || 0))}%` })),
@@ -247,7 +247,7 @@ function renderRooms(s) {
       h('td', { class: 'r num' }, fmt(rad.p_th, 2, 'kW')),
       h('td', { class: 'r num' }, k ? '' : fmt(c.flow, 1, '°C')),
       h('td', { class: 'r num' }, k ? '' : fmt(c.ret, 1, '°C')),
-      h('td', { class: 'r num' }, k ? '' : fmt(pct(c.mixer), 0, '%')),
+      h('td', { class: 'r num' }, k ? '' : fmt(c.mixer, 1, '°C')),
       h('td', {}, k ? '' : c.pump ? 'an' : 'aus'))));
   }));
   $('rooms').replaceChildren(...rows);
@@ -278,10 +278,12 @@ function renderCompare(c) {
     box.textContent = `Vergleich läuft … ${isNum(c.progress) ? Math.round(pct(c.progress)) + ' %' : ''}`;
     return;
   }
+  if (c.status === 'error') { box.textContent = 'Vergleich fehlgeschlagen: ' + (c.message || c.error || 'unbekannter Fehler'); return; }
   const ki = c.ki || {}, fb = c.fallback || {};
   const rows = KPI_LABELS.filter(([key]) => isNum(ki[key]) && isNum(fb[key])).map(([key, name, unit, dig]) => {
     const m = Math.max(Math.abs(ki[key]), Math.abs(fb[key])) || 1;
-    const better = LOWER_IS_BETTER.has(key) ? ki[key] <= fb[key] : ki[key] >= fb[key];
+    const d = c.differenz && c.differenz[key];
+    const better = d && typeof d.besser === 'string' ? d.besser === 'ki' : d && typeof d.besser === 'boolean' ? d.besser : (LOWER_IS_BETTER.has(key) ? ki[key] <= fb[key] : ki[key] >= fb[key]);
     return h('div', { class: 'cmp' },
       h('div', { class: 'row small' }, h('span', { style: 'color:var(--text)' }, name),
         h('span', { class: 'num' }, h('b', { style: `color:var(${better ? '--ok' : '--warn'})` }, fmt(ki[key], dig)), ` / ${fmt(fb[key], dig, unit)}`)),
@@ -407,16 +409,25 @@ function banner(msg) {
   b.textContent = msg || '';
   if (msg) setTimeout(() => { if (b.textContent === msg) b.hidden = true; }, 8000);
 }
+// Mit KI-Regler rechnet der Optimierer einige Sekunden je Plan; Befehle warten so lange.
+let pending = 0;
+function busy(delta) {
+  pending += delta;
+  document.body.classList.toggle('busy', pending > 0);
+  $('busy').hidden = pending === 0;
+}
 async function control(body, text) {
+  busy(1);
   try {
     const res = await api('/api/control', body);
     if (text) log(text);
     if (res && res.sim_time) render(res);
     if (body.action === 'reset' || body.scenario) loadHistory();
-  } catch (e) { banner(String(e.message || e)); }
+  } catch (e) { banner(String(e.message || e)); } finally { busy(-1); }
 }
 async function sendEvent(ev, text) {
-  try { await api('/api/event', ev); log('Eingriff: ' + text, 'warn'); } catch (e) { banner(String(e.message || e)); }
+  busy(1);
+  try { await api('/api/event', ev); log('Eingriff: ' + text, 'warn'); } catch (e) { banner(String(e.message || e)); } finally { busy(-1); }
 }
 
 function initControls() {

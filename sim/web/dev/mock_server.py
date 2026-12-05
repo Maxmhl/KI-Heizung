@@ -117,7 +117,7 @@ class Sim:
                            "cop": round(cop, 2) if on else None} for i, (u, on) in enumerate(zip(("master", "slave"), self.hp_on))],
             "wood": {"status": "Heizen" if wood else "Aus", "p_th": wood},
             "circuits": [{"id": c["id"], "name": c["name"], "pump": self.scenario != "sommer", "flow": round(30 + max(0, 20 - outdoor) * (0.5 + 0.3 * i), 1),
-                          "ret": round(27 + max(0, 20 - outdoor) * 0.35, 1), "mixer": 0.4 + 0.1 * i,
+                          "ret": round(27 + max(0, 20 - outdoor) * 0.35, 1), "mixer": round(30 + max(0, 20 - outdoor) * (0.5 + 0.3 * i), 1),
                           "rooms": [{"id": f"raum{c['id']}", "name": c["name"].split(" ", 2)[-1], "t": round(self.rooms[i], 2), "target": 21.0 + (1 if i == 2 else 0),
                                      "valve": 0.6, "radiators": [{"id": f"hf{c['id']}", "type": c["type"], "p_th": round(demand / 3, 2)}]}]}
                          for i, c in enumerate(CIRCUITS)],
@@ -199,7 +199,7 @@ async def compare_job(scenario: str) -> None:
 
 async def h_info(_):
     return web.json_response({"scenarios": SCENARIOS, "circuits": CIRCUITS, "sensors": SENSORS, "params": PARAMS,
-                              "speeds": [1, 10, 60, 360, 0], "timezone": "Europe/Berlin", "plant": {"buffers": 3, "heatpumps": 2}})
+                              "speeds": [1, 10, 60, 360, 3600, 0], "timezone": "Europe/Berlin", "plant": {"buffers": 3, "heatpumps": 2}})
 
 
 async def h_state(_):
