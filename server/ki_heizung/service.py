@@ -109,7 +109,7 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
 def _num(v: Any) -> float | None:
     try:
         number = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if math.isfinite(number) else None
 
@@ -196,7 +196,7 @@ class Service:
                 payload = json.loads(msg.payload)
             except (ValueError, TypeError):
                 continue
-            if topic == f"{self.prefix}/state":
+            if topic == f"{self.prefix}/state" and isinstance(payload, dict):
                 self.state = payload
                 self._log_jsonl("state.jsonl", payload)
                 self._detect_draw(payload)
@@ -210,7 +210,7 @@ class Service:
             timestamp = datetime.fromisoformat(payload["time"])
         except (KeyError, TypeError, ValueError):
             return
-        if timestamp.tzinfo is None or timestamp.utcoffset() is None or not math.isfinite(kw):
+        if timestamp.tzinfo is None or timestamp.utcoffset() is None or not math.isfinite(kw) or kw > 100:
             return
         self.base_load.update(timestamp, kw)
         if sum(self.base_load.samples) % 60 == 0:
@@ -241,7 +241,8 @@ class Service:
             top, bottom = _num(ww[0]), _num(ww[-1])
         except (KeyError, TypeError, ValueError):
             return
-        if timestamp.tzinfo is None or timestamp.utcoffset() is None or top is None or bottom is None:
+        if (timestamp.tzinfo is None or timestamp.utcoffset() is None or top is None or bottom is None
+                or not -10 <= top <= 110 or not -10 <= bottom <= 110):
             return
         ev = self.draw_detector.update(timestamp, top, bottom, charging)
         if ev:
