@@ -132,6 +132,7 @@ def test_valve_does_not_change_during_minimum_compressor_run():
     assert len(switches) >= 1
     assert switches[0] >= 2
     assert not res.wp_on[switches[0]]
+    assert not res.wp_on[switches[0] - 1]
 
 
 def test_wood_burn_must_fit_inside_planning_horizon():
