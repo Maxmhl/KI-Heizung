@@ -25,7 +25,7 @@ def test_snapshot_from_home_assistant_state():
     assert snap.now - snap.last_legionella > timedelta(days=4)
 
 
-def test_example_config_plans_with_friwa_and_octopus_windows():
+def test_example_config_plans_with_dhw_tank_and_octopus_windows():
     from datetime import datetime, timedelta, timezone
 
     from ki_heizung.optimizer import OptimizerConfig
