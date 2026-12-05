@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -38,7 +38,7 @@ class DhwProfile:
 
     def forecast_kw(self, start: datetime, steps: int, step: timedelta) -> list[float]:
         """Mittlere Leistung je Schritt in kW (kWh je Stunde = kW)."""
-        return [self.kwh_per_hour[self.slot(start + i * step)] for i in range(steps)]
+        return [self.kwh_per_hour[self.slot(_plus_elapsed(start, i * step))] for i in range(steps)]
 
     def save(self, path: Path) -> None:
         path.write_text(json.dumps({"kwh_per_hour": self.kwh_per_hour, "weeks_seen": self.weeks_seen}))
@@ -108,7 +108,7 @@ class BaseLoadProfile:
     def forecast_kw(self, start: datetime, steps: int, step: timedelta) -> list[float]:
         out = []
         for k in range(steps):
-            i = DhwProfile.slot(start + k * step)
+            i = DhwProfile.slot(_plus_elapsed(start, k * step))
             out.append(self.kw[i] if self.samples[i] >= self.min_samples else self.default_kw)
         return out
 
@@ -141,3 +141,10 @@ def base_load_from_state(msg: dict, rod_kw: float = 2.0) -> float | None:
     if msg.get("heizstab"):
         kw -= rod_kw
     return max(0.0, kw)
+
+
+
+def _plus_elapsed(start: datetime, delta: timedelta) -> datetime:
+    if start.tzinfo is None or start.utcoffset() is None:
+        return start + delta
+    return (start.astimezone(timezone.utc) + delta).astimezone(start.tzinfo)
