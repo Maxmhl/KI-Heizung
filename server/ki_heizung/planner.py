@@ -198,14 +198,19 @@ def plan(
             cop60 = [cop_estimate(to, pcfg.legionella_temp + 3) for to in t_out]
             score = [(ocfg.energy_weight + ocfg.cost_weight * p) / c for p, c in zip(prices, cop60)]
             lock_steps = _steps_until(start, snap.wp_locked_until, dt, N)
-            if snap.wp_mode == "warmwasser":
+            off_remaining = max(0, ocfg.wp_min_off_steps - snap.wp_off_steps)
+            if snap.wp_mode == "warmwasser" and not snap.wp_on:
+                first_charge = max(lock_steps, off_remaining)
+            elif snap.wp_mode == "warmwasser":
                 first_charge = lock_steps
             elif snap.wp_on and lock_steps == 0:
-                first_charge = max(2, max(0, ocfg.wp_min_run_steps - snap.wp_run_steps) + 2)
+                run_remaining = max(0, ocfg.wp_min_run_steps - snap.wp_run_steps)
+                first_charge = max(run_remaining + 2, run_remaining + ocfg.wp_min_off_steps)
             elif lock_steps > 0:
-                first_charge = lock_steps + 1
+                first_charge = max(lock_steps + 1, off_remaining)
             else:
-                first_charge = 1 if snap.wp_off_steps >= 1 else 2
+                switch_step = 0 if snap.wp_off_steps >= 1 else 1
+                first_charge = max(switch_step + 1, off_remaining)
             available = score[first_charge:min(day, N)]
             if len(available) >= k:
                 legionella_steps = [
