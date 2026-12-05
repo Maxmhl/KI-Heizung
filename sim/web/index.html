@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KI-Heizung Simulator</title>
+<link rel="stylesheet" href="vendor/uPlot.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+<header class="card head">
+  <div class="title">
+    <h1>KI-Heizung Simulator</h1>
+    <div class="mut small" id="subtitle">Verbinde …</div>
+  </div>
+  <div class="clock">
+    <div class="lbl">Simulationszeit</div>
+    <div class="num big" id="simTime">–</div>
+  </div>
+  <div class="btns">
+    <button type="button" class="btn primary" id="btnRun">Start</button>
+    <button type="button" class="btn" id="btnStep" title="Einen Simulationsschritt weiter">Schritt</button>
+    <button type="button" class="btn" id="btnReset">Zurücksetzen</button>
+  </div>
+  <div class="seg" role="group" aria-label="Zeitraffer" id="speeds"></div>
+  <label class="field">Szenario
+    <select id="scenario"></select>
+  </label>
+  <label class="field">Regler
+    <select id="controller">
+      <option value="ki">KI-Server</option>
+      <option value="fallback">Fallback (Heizkurve)</option>
+    </select>
+  </label>
+  <div class="conn" id="conn" role="status"><span class="dot"></span><span>offline</span></div>
+  <div class="mut small" id="busy" role="status" hidden>Simulator rechnet, Befehl wartet …</div>
+</header>
+
+<div class="banner" id="banner" hidden></div>
+
+<section class="flex">
+  <div class="card grow">
+    <div class="row"><div class="lbl">Anlagenschema</div><div class="mut small" id="safetyLine">–</div></div>
+    <div class="schema">
+      <div class="col" id="producers"></div>
+      <div class="col mid">
+        <div class="tankrow" id="tanks"></div>
+        <div class="circuits" id="circuits"></div>
+      </div>
+      <div class="col" id="side"></div>
+    </div>
+  </div>
+
+  <div class="card side-panel">
+    <div class="lbl">Eingriffe</div>
+    <button type="button" class="btn left" data-event="holz_anheizen">Holzofen jetzt anheizen</button>
+    <button type="button" class="btn left" data-event="dusche">Dusche jetzt</button>
+    <div class="inline">
+      <button type="button" class="btn left" data-event="server_aus">KI-Server trennen für</button>
+      <input type="number" id="serverMin" value="30" min="1" max="1440" aria-label="Minuten ohne KI-Server"><span class="mut">min</span>
+    </div>
+    <label class="field">Fühler ausfallen lassen
+      <span class="inline"><select id="sensor"></select>
+      <input type="number" id="sensorMin" value="30" min="1" max="1440" aria-label="Minuten Fühlerausfall"><span class="mut">min</span>
+      <button type="button" class="btn" data-event="sensorfehler">Los</button></span>
+    </label>
+    <label class="field">Fenster offen
+      <span class="inline"><select id="window"></select>
+      <input type="number" id="windowMin" value="20" min="1" max="600" aria-label="Minuten Fenster offen"><span class="mut">min</span>
+      <button type="button" class="btn" data-event="fenster_offen">Los</button></span>
+    </label>
+    <label class="field"><span>Außentemperatur verschieben: <b class="num" id="offsetLbl">0 K</b> für</span>
+      <span class="inline"><input type="range" id="offset" min="-15" max="15" step="1" value="0">
+      <input type="number" id="offsetH" value="12" min="1" max="168" aria-label="Stunden"><span class="mut">h</span>
+      <button type="button" class="btn" data-event="aussentemperatur">Los</button></span>
+    </label>
+    <details>
+      <summary>Simulationsparameter</summary>
+      <form id="params" class="params"></form>
+    </details>
+  </div>
+</section>
+
+<section class="flex">
+  <div class="card grow">
+    <div class="row">
+      <div class="lbl">Verlauf</div>
+      <div class="tabs" role="tablist" id="tabs"></div>
+      <label class="field inline-field">Zeitraum
+        <select id="hours">
+          <option value="6">6 h</option><option value="24">24 h</option>
+          <option value="48" selected>48 h</option><option value="168">7 Tage</option>
+        </select>
+      </label>
+    </div>
+    <div id="chart" class="chart"></div>
+    <div class="mut small" id="chartNote"></div>
+  </div>
+  <div class="card side-panel">
+    <div class="row"><div class="lbl">Kennzahlen</div><span class="mut small" id="kpiNote">seit Start</span></div>
+    <div id="kpis" class="kpis"></div>
+    <div class="row"><div class="lbl">KI gegen Fallback</div>
+      <button type="button" class="btn small-btn" id="btnCompare">Vergleich starten</button></div>
+    <div id="compare" class="mut small">Noch kein Vergleichslauf. Er rechnet das gewählte Szenario einmal mit KI und einmal mit Fallback.</div>
+  </div>
+</section>
+
+<section class="flex">
+  <div class="card grow">
+    <div class="lbl">Heizkreise, Räume und Heizflächen</div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Kreis</th><th>Raum</th><th>Heizfläche</th><th class="r">Ist</th><th class="r">Soll</th>
+          <th class="r">Ventil</th><th class="r">Leistung</th><th class="r">Vorlauf</th><th class="r">Rücklauf</th><th class="r">Mischer-Soll</th><th>Pumpe</th></tr></thead>
+        <tbody id="rooms"></tbody>
+      </table>
+    </div>
+    <div class="lbl">KI-Plan jetzt</div>
+    <div id="planStep" class="mut small">–</div>
+  </div>
+  <div class="card side-panel">
+    <div class="lbl">Protokoll</div>
+    <ol id="log" class="log"></ol>
+  </div>
+</section>
+
+</div>
+<script src="vendor/uPlot.iife.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

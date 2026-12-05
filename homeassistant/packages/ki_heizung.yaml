@@ -236,6 +236,7 @@ template:
       # Plan gilt nur mit passender Schema-Version, vollständigen Befehlen und Ablaufzeit.
       - name: "KI-Heizung Plan gültig"
         unique_id: ki_heizung_plan_gueltig
+        default_entity_id: binary_sensor.ki_heizung_plan_gueltig  # sonst macht HA aus "ü" nur "u"
         state: >
           {% set vu = as_datetime(states('sensor.ki_heizung_plan_aktuell'), none) %}
           {% set mode = state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode') %}
@@ -257,6 +258,7 @@ template:
       # für sicherheitsrelevante Temperaturen.
       - name: "KI-Heizung Sensoren gültig"
         unique_id: ki_heizung_sensoren_gueltig
+        default_entity_id: binary_sensor.ki_heizung_sensoren_gueltig  # sonst macht HA aus "ü" nur "u"
         state: >
           {% set ids = [
             'sensor.puffer1_oben','sensor.puffer1_mitte','sensor.puffer1_unten',
@@ -279,6 +281,7 @@ template:
 
       - name: "KI-Heizung Übertemperatur"
         unique_id: ki_heizung_uebertemperatur
+        default_entity_id: binary_sensor.ki_heizung_uebertemperatur  # sonst macht HA aus "ü" nur "u"
         state: >
           {{ not is_state('binary_sensor.ki_heizung_sensoren_gueltig', 'on')
              or states('sensor.ki_heizung_puffer_oben') | float(0)
