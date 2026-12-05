@@ -1,11 +1,10 @@
-"""Erkennung von Warmwasser-Zapfungen (Duschen) am Brauchwasser-Puffer.
+"""Erkennung von Warmwasser-Zapfungen (Duschen) am Warmwasserspeicher.
 
-Die Frischwasserstation holt ihr Heizwasser oben aus dem Brauchwasser-Puffer und
-schickt es abgekühlt unten wieder hinein. Der Puffer hat zwei Fühler (oben,
-unten), eine Durchflussmessung gibt es nicht.
+Beim Zapfen fließt warmes Wasser oben ab und kaltes Leitungswasser unten nach.
+Der Speicher hat zwei Fühler (oben, unten), eine Durchflussmessung gibt es nicht.
 
 * Ruhe: Der Puffer kühlt nur langsam aus (Bruchteile eines Kelvins pro Stunde).
-* Zapfung: Kaltes Rücklaufwasser der Station schichtet sich unten ein. Der untere
+* Zapfung: Kaltes Leitungswasser schichtet sich unten ein. Der untere
   Fühler fällt innerhalb weniger Minuten deutlich, der obere kaum.
 * Laden durch die Wärmepumpe oder den Heizstab: beide Fühler steigen; das wird
   nicht als Zapfung gewertet.
@@ -37,11 +36,11 @@ class DrawEvent:
 
 @dataclass
 class BufferDrawDetector:
-    volume_l: float = 800.0
+    volume_l: float = 300.0
     drop_k_per_min: float = 0.4
     quiet: timedelta = timedelta(minutes=4)
     min_duration: timedelta = timedelta(minutes=3)
-    t_ref: float = 20.0  # Bezug für den Energieinhalt
+    t_ref: float = 12.0  # Kaltwasser, Bezug für den Energieinhalt
     _last: tuple[datetime, float] | None = field(default=None, init=False)
     _start: datetime | None = field(default=None, init=False)
     _start_energy: float = field(default=0.0, init=False)

@@ -40,7 +40,7 @@ def test_example_config_plans_with_friwa_and_octopus_windows():
         "ww": [52.0, 40.0],
     }
     snap = snapshot_from_state(msg, CFG)
-    assert snap.dhw is not None and snap.dhw.volume_l == 800  # Brauchwasser-Puffer
+    assert snap.dhw is not None and snap.dhw.volume_l == 300  # Warmwasserspeicher
     ocfg = dict(CFG["optimizer"]); ocfg["wood_hours"] = tuple(ocfg["wood_hours"])
     full, res = plan(snap, TimeOfUseTariff.from_config(CFG["tariff"]), [-2.0] * 48, [0.0] * 48,
                      [0.8] * 192, HouseHeatModel(**CFG["house"]), PlannerConfig(**CFG["planner"]),

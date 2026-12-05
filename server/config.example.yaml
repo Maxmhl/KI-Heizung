@@ -22,9 +22,9 @@ buffer:
   topology: series          # Puffer in Reihe (P1 oben = heißester Punkt)
 
 dhw:
-  volume_l: 800             # OFFEN: Größe des Brauchwasser-Puffers (versorgt die Frischwasserstation)
+  volume_l: 300             # OFFEN: Größe des Warmwasserspeichers (Trinkwasser)
 
-# Duscherkennung am Brauchwasser-Puffer (Fühler oben/unten, kein Durchfluss)
+# Duscherkennung am Warmwasserspeicher (Fühler oben/unten, kein Durchfluss)
 draw_detector:
   drop_k_per_min: 0.4       # unterer Fühler fällt schneller als das -> Zapfung
   quiet_min: 4              # so lange kein Abfall mehr -> Zapfung vorbei
@@ -36,10 +36,11 @@ planner:
   t_required_flow: 40.0
   buffer_t_max: 80.0
   buffer_reserve_min_kwh: 15.0
-  dhw_mode: brauchwasser    # eigener Heizwasser-Puffer für die Frischwasserstation, keine Legionellen
-  dhw_t_cold: 20.0
-  dhw_t_wp_max: 55.0        # WP lädt den Brauchwasser-Puffer bis hier
-  dhw_t_min: 48.0           # Station braucht ~50 °C oben für 45 °C Zapftemperatur
+  dhw_mode: speicher        # Trinkwasserspeicher: Legionellenschutz wöchentlich 60 °C
+  dhw_t_cold: 12.0          # Kaltwasser
+  dhw_t_wp_max: 52.0        # WP lädt nur bis hier (Effizienz)
+  dhw_t_min: 45.0
+  legionella_temp: 60.0     # Hub 52 -> 60 °C macht der Heizstab in der billigsten Zeit
   t_room_target: 21.0
 
 optimizer:
@@ -48,7 +49,7 @@ optimizer:
   wp_min_kw: 5.0            # Annahme: kleinste stabile Leistung der Kaskade
   wp_min_run_steps: 2
   start_penalty_ct: 5.0
-  rod_kw: 2.0               # Heizstab 2 kW im Brauchwasser-Puffer
+  rod_kw: 2.0               # Heizstab 2 kW im Warmwasserspeicher
   rod_target: dhw
   wood_enabled: true
   wood_burn_kwh: 50.0

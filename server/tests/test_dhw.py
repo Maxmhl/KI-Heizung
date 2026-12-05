@@ -18,7 +18,7 @@ def test_shower_cools_bottom_sensor():
     # 8 min Dusche: unten fällt um ~1,5 K/min, oben kaum
     shower = [(55.0 - 0.1 * i, 50.0 - 1.5 * i) for i in range(1, 9)]
     after = [(54.2, 38.0)] * 6
-    ev = _feed(BufferDrawDetector(volume_l=800), idle + shower + after)
+    ev = _feed(BufferDrawDetector(volume_l=800, t_ref=20), idle + shower + after)
     assert len(ev) == 1
     assert ev[0].shower and 7 <= ev[0].minutes <= 9
     # Energieabnahme: (0,8 + 12) K x 400 l x 1,163 Wh/(l K) ~ 6 kWh

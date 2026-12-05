@@ -54,7 +54,7 @@ class PlannerConfig:
     # "brauchwasser": Heizwasser-Puffer, der die Frischwasserstation versorgt (keine Legionellen)
     # "speicher": Trinkwasserspeicher (Legionellenschutz nötig)
     # "friwa": Station hängt direkt am Heizungspuffer
-    dhw_mode: str = "brauchwasser"
+    dhw_mode: str = "speicher"
     dhw_t_cold: float = 12.0
     dhw_t_wp_max: float = 52.0  # WP lädt WW höchstens bis hier (Effizienz)
     dhw_t_min: float = 45.0
