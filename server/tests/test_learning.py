@@ -23,3 +23,15 @@ def test_dhw_learning_ignores_implausible_draw_events():
     profile = DhwProfile()
     profile.learn_week([(datetime(2026, 12, 5, 6), 500.0)])
     assert sum(profile.kwh_per_hour) == 0.0
+
+
+def test_learning_forecasts_skip_nonexistent_dst_hour():
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    start = datetime(2026, 3, 29, 1, 45, tzinfo=ZoneInfo("Europe/Berlin"))
+    dhw = DhwProfile(kwh_per_hour=[0.0] * 168)
+    dhw.kwh_per_hour[6 * 24 + 1] = 1.0
+    dhw.kwh_per_hour[6 * 24 + 2] = 2.0
+    dhw.kwh_per_hour[6 * 24 + 3] = 3.0
+    assert dhw.forecast_kw(start, 2, timedelta(minutes=15)) == [1.0, 3.0]
