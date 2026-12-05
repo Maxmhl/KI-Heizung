@@ -8,7 +8,7 @@ Basis: Repository-Stand vor Audit-Änderungen `d4f1843724cb8a27702bdeb9c5645af35
 ### 1. Wärmepumpen-Umschaltventil und exklusive Betriebsarten
 - Der MILP-Optimierer kann pro Zeitschritt nur Puffer **oder** Warmwasser laden.
 - Die aktuelle Ventilposition wird aus Home Assistant übernommen.
-- Ein Ventilwechsel erzwingt einen Schritt mit ausgeschaltetem Verdichter. Erst danach darf die Wärmepumpe im neuen Modus starten.
+- Ein Ventilwechsel erzwingt einen vollständigen vorherigen Verdichter-Aus-Schritt und bleibt auch während des Umschalt-Schritts aus. Erst im Folgeschritt darf die Wärmepumpe im neuen Modus starten.
 - Ein laufender Verdichter bleibt während seiner modellierten Mindestlaufzeit im bisherigen Modus.
 - Der Planner übernimmt den Modus direkt aus der binären Optimierung und leitet ihn nicht mehr aus einem Leistungsvergleich ab.
 
@@ -49,6 +49,7 @@ Die Positivteil-Funktion `max(E - e_low, 0)` ist jetzt exakt linearisiert. Der S
 ### 7. Holzabbrand und Zapferkennung
 - Ein neuer Holzabbrand darf nicht mehr gestartet werden, wenn seine modellierte Dauer nicht vollständig in den Planungshorizont passt.
 - Die Zapferkennung wird nach einer Telemetrielücke von mehr als zehn Minuten oder bei rückwärts laufenden Zeitstempeln zurückgesetzt. So wird eine Messlücke nicht als große Warmwasserzapfung fehlinterpretiert.
+- Persistierte Warmwasser- und Hauslast-Lernprofile werden auf Länge, endliche Werte und plausible Grenzen geprüft. Bei beschädigten Profilen startet der Dienst mit neutralen Standardprofilen.
 
 ### 8. Physikalische Modell- und Tarifvalidierung
 - RC-Modell-Fits prüfen Zeitreihenlängen, endliche Messwerte, Schrittweite und Mindest-Anregung.
