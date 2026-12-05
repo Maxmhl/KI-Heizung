@@ -1,0 +1,83 @@
+{
+ "time": "2026-01-14T07:10:00+01:00",
+ "controller": "ki",
+ "outdoor": -0.13,
+ "solar_wm2": 2.4,
+ "puffer": [
+  [
+   51.37,
+   51.37,
+   50.95
+  ],
+  [
+   50.46,
+   48.9,
+   47.9
+  ],
+  [
+   47.93,
+   47.93,
+   46.83
+  ]
+ ],
+ "ww": [
+  50.0,
+  34.85
+ ],
+ "raeume": {
+  "hk1": 20.85,
+  "hk2": 21.2,
+  "hk3": 21.06
+ },
+ "raum_soll": 21.0,
+ "wp": {
+  "on": true,
+  "units": 2,
+  "mode": "puffer",
+  "q_th_kw": 27.89,
+  "p_el_kw": 11.96,
+  "cop": 2.33,
+  "flow_c": 51.2,
+  "return_c": 46.9
+ },
+ "heizstab": false,
+ "holz": {
+  "status": "Aus",
+  "brennt": false,
+  "kw": 0.0
+ },
+ "heizkreise_kw": 8.53,
+ "heizkreise": [
+  {
+   "name": "hk1",
+   "vorlauf": 29.4,
+   "ruecklauf": 25.7,
+   "kw": 3.77,
+   "pumpe": true
+  },
+  {
+   "name": "hk2",
+   "vorlauf": 43.1,
+   "ruecklauf": 29.9,
+   "kw": 2.92,
+   "pumpe": true
+  },
+  {
+   "name": "hk3",
+   "vorlauf": 29.4,
+   "ruecklauf": 25.8,
+   "kw": 1.83,
+   "pumpe": true
+  }
+ ],
+ "zapfung_kw": 0.0,
+ "dusche": false,
+ "anwesend": 4,
+ "pv_kw": 0.06,
+ "haus_kw": 12.91,
+ "batterie_soc": 10.0,
+ "batterie_kw": -0.0,
+ "netz_bezug_kw": 12.85,
+ "netz_einspeisung_kw": 0.0,
+ "preis_ct": 24.0
+}

@@ -1,0 +1,16 @@
+name: Störungen
+beschreibung: Winter mit Fühlerausfall, KI-Server-Ausfall, unerwartetem Kälteeinbruch, Holzofen und offenem Fenster
+start: 2026-01-19T00:00
+tage: 3
+anlage:
+  wetter:
+    tagesmittel: [0, -2, 1]
+    bewoelkung: [0.8, 0.5, 0.9]
+    seed: 21
+ereignisse:
+  - {tag: 0, uhrzeit: "09:00", typ: sensorfehler, sensor: puffer2_mitte, dauer_min: 45}
+  - {tag: 0, uhrzeit: "14:00", typ: server_aus, dauer_min: 180}
+  - {tag: 1, uhrzeit: "03:00", typ: aussentemperatur, offset_k: -7, dauer_h: 18}
+  - {tag: 1, uhrzeit: "17:30", typ: holz_anheizen}
+  - {tag: 2, uhrzeit: "08:00", typ: fenster_offen, circuit: hk2, dauer_min: 45}
+  - {tag: 2, uhrzeit: "20:00", typ: dusche, dauer_min: 20}

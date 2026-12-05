@@ -1,0 +1,9 @@
+name: Schnelltest
+beschreibung: Ein Wintertag; für Tests und zum Ausprobieren
+start: 2026-01-14T00:00
+tage: 1
+anlage:
+  wetter:
+    tagesmittel: [1, 0]
+    bewoelkung: [0.6, 0.6]
+    seed: 2
