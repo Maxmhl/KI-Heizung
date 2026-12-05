@@ -88,6 +88,7 @@ class OptimizerInput:
     w_min: float = 0.0
     w_cap: float = 0.0  # 0 = kein separater WW-Speicher (FriWa)
     wp_on_now: bool = False
+    dhw_mode_now: bool = False  # True=WW-Ventil, False=Puffer
     wp_run_steps_now: int = 0  # wie lange die WP schon läuft (Schritte)
     wp_locked_steps: int = 0  # HA-Sperre (Holz, Takt, Störung) für die ersten n Schritte
     wood_burning: bool = False  # S9 brennt gerade: kein weiterer Abbrand
@@ -109,6 +110,7 @@ class OptimizerResult:
     electricity_kwh: float
     cost_ct: float
     wp_on: np.ndarray
+    dhw_mode: np.ndarray
     q_buffer: np.ndarray
     q_dhw: np.ndarray
     rod_on: np.ndarray
@@ -162,7 +164,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     wood_per_step = cfg.wood_burn_kwh / burn_steps
 
     ix = _Idx()
-    qb, qd, u, s, r, wb, dhw_mode = (ix.add(n, N) for n in ("qb", "qd", "u", "s", "r", "wb", "dhw_mode"))
+    qb, qd, u, s, r, wb, dhw_mode, mode_change = (ix.add(n, N) for n in ("qb", "qd", "u", "s", "r", "wb", "dhw_mode", "mode_change"))
     E, W = ix.add("E", N + 1), ix.add("W", N + 1)
     slE, slW = ix.add("slE", N + 1), ix.add("slW", N + 1)
     hiE, inc, high_level = ix.add("hiE", N + 1), ix.add("inc", N), ix.add("high_level", N + 1)
@@ -176,12 +178,13 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     lo = np.zeros(nv)
     hi = np.full(nv, np.inf)
     integ = np.zeros(nv)
-    for blk in (u, s, r, wb, dhw_mode, high_level):
+    for blk in (u, s, r, wb, dhw_mode, mode_change, high_level):
         hi[blk] = 1
         integ[blk] = 1
     hi[qb] = cfg.wp_max_kw
     hi[qd] = cfg.wp_max_kw if has_dhw else 0.0
     hi[dhw_mode] = 1.0 if has_dhw else 0.0
+    hi[mode_change] = 1.0 if has_dhw else 0.0
 
     # Zustandsgrenzen (Untergrenzen weich über Schlupf, Obergrenzen hart)
     lo[E], hi[E] = 0.0, inp.e_cap
@@ -233,16 +236,39 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         ubs.append(ub)
 
     for t in range(N):
-        # Die Anlage kann je Zeitschritt nur einen hydraulischen Modus bedienen.
-        # dhw_mode=1 bedeutet WW, dhw_mode=0 bedeutet Puffer. Der Modus ist
-        # zusätzlich an den WP-Betrieb gekoppelt, damit kein Modus "aktiv" bleibt.
-        a = row(); a[dhw_mode.start + t] = 1; a[u.start + t] = -1
-        add(a, -np.inf, 0)
+        # Das Umschaltventil darf nicht unter laufendem Verdichter umschalten.
+        # dhw_mode=1 bedeutet WW, dhw_mode=0 bedeutet Puffer. Bei Moduswechsel
+        # ist der Verdichter in diesem Zeitschritt zwingend aus.
+        m = dhw_mode.start + t
+        chg = mode_change.start + t
+        a = row(); a[qb.start + t] = 1; a[m] = cfg.wp_max_kw
+        add(a, -np.inf, cfg.wp_max_kw)
         a = row(); a[qb.start + t] = 1; a[u.start + t] = -cfg.wp_max_kw
-        a[dhw_mode.start + t] = cfg.wp_max_kw
         add(a, -np.inf, 0)
-        a = row(); a[qd.start + t] = 1; a[dhw_mode.start + t] = -cfg.wp_max_kw
+        a = row(); a[qd.start + t] = 1; a[m] = -cfg.wp_max_kw
         add(a, -np.inf, 0)
+        a = row(); a[qd.start + t] = 1; a[u.start + t] = -cfg.wp_max_kw
+        add(a, -np.inf, 0)
+        a = row(); a[u.start + t] = 1; a[chg] = 1
+        add(a, -np.inf, 1)
+        if t == 0:
+            # Exaktes XOR zum aktuell gemeldeten Ventilzustand.
+            if inp.dhw_mode_now:
+                a = row(); a[chg] = 1; a[m] = 1
+                add(a, 1, 1)
+            else:
+                a = row(); a[chg] = 1; a[m] = -1
+                add(a, 0, 0)
+        else:
+            prev = dhw_mode.start + t - 1
+            a = row(); a[chg] = 1; a[m] = -1; a[prev] = 1
+            add(a, 0, np.inf)
+            a = row(); a[chg] = 1; a[m] = 1; a[prev] = -1
+            add(a, 0, np.inf)
+            a = row(); a[chg] = 1; a[m] = -1; a[prev] = -1
+            add(a, -np.inf, 0)
+            a = row(); a[chg] = 1; a[m] = 1; a[prev] = 1
+            add(a, -np.inf, 2)
         # Mindestleistung gilt für die Summe der beiden (exklusiven) Verbraucher.
         a = row(); a[qb.start + t] = 1; a[qd.start + t] = 1; a[u.start + t] = -cfg.wp_min_kw
         add(a, 0, np.inf)
@@ -317,6 +343,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         hi[hiE] = 0
         hi[inc] = 0
         hi[high_level] = 0
+        hi[mode_change] = 0
 
     # Strombilanz mit PV und Batterie:
     #   Netzbezug - Einspeisung = WP + Heizstab + Hauslast - PV + Laden - Entladen
@@ -473,6 +500,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         electricity_kwh=el_total,
         cost_ct=cost,
         wp_on=x[u] > 0.5,
+        dhw_mode=x[dhw_mode] > 0.5,
         q_buffer=x[qb],
         q_dhw=x[qd],
         rod_on=x[r] > 0.5,
