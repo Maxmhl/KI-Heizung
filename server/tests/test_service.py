@@ -15,6 +15,7 @@ def test_snapshot_from_home_assistant_state():
         "ww": [50, 48, 40],
         "wp_laeuft": True,
         "wp_modus": "puffer",
+        "sensoren_ok": True,
         "wp_laufzeit_min": 20,
         "wp_gesperrt_bis": "unknown",
         "holz_sperre": False,
@@ -40,6 +41,7 @@ def test_example_config_plans_with_dhw_tank_and_octopus_windows():
         "puffer": [[62, 58, 52], [50, 45, 40], [38, 34, 30]],
         "ww": [52.0, 40.0],
         "wp_modus": "puffer",
+        "sensoren_ok": True,
         "wp_laeuft": False,
     }
     snap = snapshot_from_state(msg, CFG)
@@ -76,6 +78,7 @@ def test_example_config_plans_with_pv_forecast_and_battery():
         "puffer": [[45, 42, 38], [38, 35, 33], [33, 31, 30]],
         "ww": [50.0, 42.0],
         "wp_modus": "puffer",
+        "sensoren_ok": True,
         "wp_laeuft": False,
         "pv_prognose": pv,
         "batterie_soc": 40,
@@ -105,6 +108,7 @@ def test_snapshot_rejects_missing_buffer_sensor():
         "puffer": [[60, 50, 40], [45, None, 35], [35, 32, 30]],
         "ww": [50, 48, 40],
         "wp_modus": "puffer",
+        "sensoren_ok": True,
     }
     assert snapshot_from_state(msg, CFG) is None
 
@@ -116,6 +120,7 @@ def test_snapshot_rejects_missing_dhw_sensor():
         "puffer": [[60, 50, 40], [45, 40, 35], [35, 32, 30]],
         "ww": [50, None],
         "wp_modus": "puffer",
+        "sensoren_ok": True,
     }
     assert snapshot_from_state(msg, CFG) is None
 
@@ -127,6 +132,7 @@ def test_snapshot_requires_valid_diverter_position():
         "puffer": [[60, 50, 40], [45, 40, 35], [35, 32, 30]],
         "ww": [50, 48, 40],
         "wp_modus": "unknown",
+        "sensoren_ok": True,
     }
     assert snapshot_from_state(msg, CFG) is None
 
@@ -139,6 +145,7 @@ def test_snapshot_uses_configured_iana_timezone_for_dst():
         "ww": [50, 48, 40],
         "wp_laeuft": False,
         "wp_modus": "puffer",
+        "sensoren_ok": True,
     }
     snap = snapshot_from_state(msg, CFG)
     assert snap is not None
@@ -153,5 +160,6 @@ def test_snapshot_rejects_naive_timestamp():
         "ww": [50, 48, 40],
         "wp_laeuft": False,
         "wp_modus": "puffer",
+        "sensoren_ok": True,
     }
     assert snapshot_from_state(msg, CFG) is None
