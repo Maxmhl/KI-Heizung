@@ -15,6 +15,7 @@ def test_snapshot_from_home_assistant_state():
         "ww": [50, 48, 40],
         "wp_laeuft": True,
         "wp_modus": "puffer",
+        "wp_laeuft": False,
         "wp_laufzeit_min": 20,
         "wp_gesperrt_bis": "unknown",
         "holz_sperre": False,
