@@ -497,15 +497,18 @@ automation:
             sequence:
               - variables:
                   plan_wp: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'wp_enable') == true }}"
+                  plan_ww: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode') == 'warmwasser' }}"
+                  ventil_ok: "{{ is_state('switch.wp_warmwasser', 'on') == plan_ww }}"
+                  plan_wp_sicher: "{{ plan_wp and ventil_ok and not gesperrt }}"
                   plan_stab: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'heater_rod') == true }}"
                   soll: >
                     {{ [state_attr('sensor.ki_heizung_plan_aktuell', 'wp_flow_setpoint') | float(bedarf),
                         vorlauf_max] | min }}
               - if:   # nur schalten, wenn sich etwas ändert (Impuls-Coils nicht jede Minute senden)
                   - condition: template
-                    value_template: "{{ is_state('switch.wp_freigabe', 'on') != (plan_wp and not gesperrt) }}"
+                    value_template: "{{ is_state('switch.wp_freigabe', 'on') != plan_wp_sicher }}"
                 then:
-                  - action: "switch.turn_{{ 'on' if (plan_wp and not gesperrt) else 'off' }}"
+                  - action: "switch.turn_{{ 'on' if plan_wp_sicher else 'off' }}"
                     target:
                       entity_id: switch.wp_freigabe
               - if:
@@ -517,10 +520,7 @@ automation:
                       entity_id: number.wp_vorlauf_soll
                     data:
                       value: "{{ soll }}"
-              # Warmwasser: WP-Funktion nur in den geplanten Schritten freigeben
-              - variables:
-                  plan_ww: >
-                    {{ state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode') == 'warmwasser' }}
+              # Ventilstellung muss zum Plan passen; bei Abweichung bleibt die WP aus.
               - if:
                   - condition: template
                     value_template: "{{ is_state('switch.wp_warmwasser', 'on') != plan_ww }}"
