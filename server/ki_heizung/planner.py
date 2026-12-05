@@ -183,7 +183,8 @@ def plan(
         inp.w_min = _energy(v, pcfg.dhw_t_min, pcfg.dhw_t_cold)
         inp.w_cap = _energy(v, pcfg.dhw_t_wp_max, pcfg.dhw_t_cold)
         due = snap.last_legionella is None or (
-            snap.now - snap.last_legionella >= timedelta(days=pcfg.legionella_interval_days)
+            snap.now.timestamp() - snap.last_legionella.timestamp()
+            >= pcfg.legionella_interval_days * 86400
         )
         lift_kwh = _energy(v, pcfg.legionella_temp, pcfg.dhw_t_wp_max)
         w60 = _energy(v, pcfg.legionella_temp, pcfg.dhw_t_cold)
@@ -256,7 +257,7 @@ def plan(
     if res.wood_start is not None:
         when = _plus_elapsed(start, res.wood_start * dt)
         reasons.append(f"Holz-Abbrand geplant ab {when:%H:%M}")
-        if when - snap.now <= timedelta(hours=3):
+        if when.timestamp() - snap.now.timestamp() <= timedelta(hours=3).total_seconds():
             notes.append(
                 {
                     "kind": "ofen_anheizen",
