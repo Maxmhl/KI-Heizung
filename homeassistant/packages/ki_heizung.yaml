@@ -267,7 +267,9 @@ template:
           {% set ns = namespace(ok=true) %}
           {% for id in ids %}
             {% set v = states(id) %}
-            {% if not is_number(v) or (v | float < -10) or (v | float > 110) %}
+            {# Außentemperatur darf natürlich unter -10 °C fallen #}
+            {% set lo = -40 if id == 'sensor.aussentemperatur' else -10 %}
+            {% if not is_number(v) or (v | float < lo) or (v | float > 110) %}
               {% set ns.ok = false %}
             {% endif %}
           {% endfor %}
@@ -498,8 +500,9 @@ automation:
               - variables:
                   plan_wp: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'wp_enable') == true }}"
                   plan_ww: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode') == 'warmwasser' }}"
-                  ventil_ok: "{{ is_state('switch.wp_warmwasser', 'on') == plan_ww }}"
-                  plan_wp_sicher: "{{ plan_wp and ventil_ok and not gesperrt }}"
+                  # Das Umschaltventil stellt die Newntide mit ihrer WW-Funktion selbst um;
+                  # switch.wp_warmwasser ist nur die WW-Freigabe (Coils 1028/1029).
+                  plan_wp_sicher: "{{ plan_wp and not gesperrt }}"
                   plan_stab: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'heater_rod') == true }}"
                   soll: >
                     {{ [state_attr('sensor.ki_heizung_plan_aktuell', 'wp_flow_setpoint') | float(bedarf),
@@ -520,15 +523,11 @@ automation:
                       entity_id: number.wp_vorlauf_soll
                     data:
                       value: "{{ soll }}"
-              # Ventilstellung muss zum Plan passen; bei Abweichung bleibt die WP aus.
+              # WW-Freigabe nach Plan; das Ventil schaltet die Newntide selbst sicher um.
               - if:
                   - condition: template
                     value_template: "{{ is_state('switch.wp_warmwasser', 'on') != plan_ww }}"
                 then:
-                  # Das Umschaltventil niemals bei freigegebenem Verdichter bewegen.
-                  - action: switch.turn_off
-                    target:
-                      entity_id: switch.wp_freigabe
                   - action: "switch.turn_{{ 'on' if plan_ww else 'off' }}"
                     target:
                       entity_id: switch.wp_warmwasser

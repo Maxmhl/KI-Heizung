@@ -62,8 +62,10 @@ def test_heat_pump_never_charges_buffer_and_dhw_simultaneously():
         dhw_demand_kw=[0.0] * N,
         heat_demand_kw=[4.0] * N,
     )
-    res = optimize(inp, OptimizerConfig(wood_enabled=False))
-    assert np.all((res.q_buffer < 1e-6) | (res.q_dhw < 1e-6))
+    cfg = OptimizerConfig(wood_enabled=False)
+    res = optimize(inp, cfg)
+    k = int(cfg.exact_horizon_h / cfg.step_h)  # exakt im nahen Horizont, dahinter anteilig
+    assert np.all((res.q_buffer[:k] < 1e-6) | (res.q_dhw[:k] < 1e-6))
     assert np.all(res.q_buffer + res.q_dhw <= 32.0 + 1e-6)
 
 
@@ -75,9 +77,11 @@ def test_dhw_mode_exclusivity_when_both_stores_need_heat():
         dhw_demand_kw=[0.5] * N,
         heat_demand_kw=[4.0] * N,
     )
-    res = optimize(inp, OptimizerConfig(wood_enabled=False))
+    cfg = OptimizerConfig(wood_enabled=False)
+    res = optimize(inp, cfg)
     # A single compressor/hydraulic path cannot serve both loads in one 15-min step.
-    assert np.all((res.q_buffer < 1e-6) | (res.q_dhw < 1e-6))
+    k = int(cfg.exact_horizon_h / cfg.step_h)
+    assert np.all((res.q_buffer[:k] < 1e-6) | (res.q_dhw[:k] < 1e-6))
 
 
 def test_optimizer_rejects_mismatched_time_series():
@@ -109,7 +113,7 @@ def test_valve_change_requires_compressor_off_step():
         dhw_demand_kw=[0.0] * N,
         dhw_mode_now=False,
     )
-    res = optimize(inp, OptimizerConfig(wood_enabled=False))
+    res = optimize(inp, OptimizerConfig(wood_enabled=False, valve_switch_needs_stop=True))
     switches = [t for t in range(N) if res.dhw_mode[t] != (False if t == 0 else res.dhw_mode[t - 1])]
     assert switches
     assert switches[0] >= 1  # noch kein voller Stillstandsschritt gemeldet
@@ -126,7 +130,7 @@ def test_already_stopped_compressor_can_switch_valve_immediately():
         wp_off_steps_now=1,
         dhw_mode_now=False,
     )
-    res = optimize(inp, OptimizerConfig(wood_enabled=False))
+    res = optimize(inp, OptimizerConfig(wood_enabled=False, valve_switch_needs_stop=True))
     switches = [t for t in range(N) if res.dhw_mode[t] != (False if t == 0 else res.dhw_mode[t - 1])]
     assert switches and switches[0] == 0
     assert not res.wp_on[0]
@@ -143,7 +147,7 @@ def test_valve_does_not_change_during_minimum_compressor_run():
         wp_run_steps_now=0,
         dhw_mode_now=False,
     )
-    res = optimize(inp, OptimizerConfig(wood_enabled=False, wp_min_run_steps=2))
+    res = optimize(inp, OptimizerConfig(wood_enabled=False, valve_switch_needs_stop=True, wp_min_run_steps=2))
     assert not res.dhw_mode[:2].any()
     switches = [t for t in range(N) if res.dhw_mode[t] != (False if t == 0 else res.dhw_mode[t - 1])]
     assert switches

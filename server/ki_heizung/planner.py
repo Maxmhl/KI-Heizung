@@ -232,7 +232,11 @@ def plan(
             legionella_steps = _cheapest_block(prices[:day], k)
             inp.rod_forced_steps = legionella_steps
             inp.w_cap = w60
-            inp.w_required_at = {legionella_steps[0]: inp.w_cap - lift_kwh * 1.05}
+            # Der Heizstab läuft ganze Schritte und liefert oft mehr als den Hub. Der Start
+            # muss so tief liegen, dass der volle Stab-Block unter die 60-°C-Grenze passt.
+            rod_kwh = len(legionella_steps) * ocfg.rod_kw * ocfg.step_h
+            need = inp.w_cap - max(lift_kwh * 1.05, rod_kwh + 0.1)
+            inp.w_required_at = {legionella_steps[0]: max(0.0, need)}
 
     res = optimize(inp, ocfg)
 

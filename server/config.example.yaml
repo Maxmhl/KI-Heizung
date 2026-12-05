@@ -60,6 +60,10 @@ optimizer:
   wp_min_kw: 5.0            # Annahme: kleinste stabile Leistung der Kaskade
   wp_min_run_steps: 2
   wp_min_off_steps: 1       # 15 min Mindeststillstand; anhand Herstellerangabe anpassen
+  valve_switch_needs_stop: false  # Newntide stellt das WW-Ventil selbst um
+  exact_horizon_h: 6        # so weit voraus Ventil und Hochtemperatur exakt (ganzzahlig)
+  time_limit_s: 30          # Rechenzeit je Plan
+  max_mip_gap: 0.05         # bei Zeitlimit Lösung bis 5 % vom Optimum annehmen
   # Zielfunktion: Effizienz und Kosten gleich gewichtet (1 kWh Strom = 21 Punkte + Preis in ct)
   energy_weight: 21.0
   cost_weight: 1.0
