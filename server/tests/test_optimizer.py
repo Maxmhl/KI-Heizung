@@ -98,3 +98,35 @@ def test_optimizer_rejects_invalid_energy_bounds():
     import pytest
     with pytest.raises(ValueError, match="Pufferenergie"):
         optimize(_inp(e_min=160), OptimizerConfig(wood_enabled=False))
+
+
+def test_valve_change_requires_compressor_off_step():
+    inp = _inp(
+        heat_demand_kw=[0.0] * N,
+        w0=0.0,
+        w_min=8.0,
+        w_cap=20.0,
+        dhw_demand_kw=[0.0] * N,
+        dhw_mode_now=False,
+    )
+    res = optimize(inp, OptimizerConfig(wood_enabled=False))
+    assert res.dhw_mode[0]
+    assert not res.wp_on[0]
+    assert res.wp_on[1]
+
+
+def test_valve_does_not_change_during_minimum_compressor_run():
+    inp = _inp(
+        heat_demand_kw=[0.0] * N,
+        w0=0.0,
+        w_min=8.0,
+        w_cap=20.0,
+        dhw_demand_kw=[0.0] * N,
+        wp_on_now=True,
+        wp_run_steps_now=0,
+        dhw_mode_now=False,
+    )
+    res = optimize(inp, OptimizerConfig(wood_enabled=False, wp_min_run_steps=2))
+    assert not res.dhw_mode[:2].any()
+    assert not res.wp_on[2]
+    assert res.dhw_mode[2]
