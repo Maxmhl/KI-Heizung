@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -80,15 +81,21 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
         manual_override_rooms=list(msg.get("manuell_raeume") or []),
         last_legionella=_dt(msg.get("legionellen_letzte"), now),
         pv_forecast=_pv_points(msg.get("pv_prognose"), now),
-        battery_soc_pct=_num(msg.get("batterie_soc")),
+        battery_soc_pct=(
+            _num(msg.get("batterie_soc"))
+            if _num(msg.get("batterie_soc")) is not None
+            and 0 <= _num(msg.get("batterie_soc")) <= 100
+            else None
+        ),
     )
 
 
 def _num(v: Any) -> float | None:
     try:
-        return float(v)
+        number = float(v)
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) else None
 
 
 def _pv_points(v: Any, ref: datetime) -> list[tuple[datetime, float]]:
