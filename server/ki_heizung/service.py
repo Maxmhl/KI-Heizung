@@ -221,9 +221,13 @@ class Service:
         if not self.ha.get("token") or (self.pv_at and now - self.pv_at < timedelta(hours=1)):
             return
         try:
-            self.pv_forecast = await fetch_solar_forecast(
+            points = await fetch_solar_forecast(
                 self.ha["url"], self.ha["token"], self.ha.get("solar_forecast_entries")
             )
+            self.pv_forecast = [
+                (t.replace(tzinfo=now.tzinfo) if t.tzinfo is None else t.astimezone(now.tzinfo), kw)
+                for t, kw in points
+            ]
             self.pv_at = now
         except Exception:
             _LOGGER.warning("PV-Prognose aus HA nicht abrufbar, nutze letzte", exc_info=True)
