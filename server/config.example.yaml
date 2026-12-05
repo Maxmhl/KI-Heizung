@@ -60,8 +60,8 @@ optimizer:
   wp_min_kw: 5.0            # Annahme: kleinste stabile Leistung der Kaskade
   wp_min_run_steps: 2
   wp_min_off_steps: 1       # 15 min Mindeststillstand; anhand Herstellerangabe anpassen
-  valve_switch_needs_stop: false  # Newntide stellt das WW-Ventil selbst um
-  exact_horizon_h: 6        # so weit voraus Ventil und Hochtemperatur exakt (ganzzahlig)
+  valve_switch_needs_stop: true   # Verdichter steht vor jedem WW-Wechsel (Newntide-Koordination nicht belegt)
+  exact_horizon_h: 3        # so weit voraus Schaltentscheidungen exakt (ganzzahlig), dahinter stetig
   time_limit_s: 30          # Rechenzeit je Plan
   max_mip_gap: 0.05         # bei Zeitlimit Lösung bis 5 % vom Optimum annehmen
   # Zielfunktion: Effizienz und Kosten gleich gewichtet (1 kWh Strom = 21 Punkte + Preis in ct)
@@ -84,7 +84,7 @@ optimizer:
   battery_max_kw: 10.0      # TODO: Lade-/Entladeleistung des Wechselrichters
   battery_eff: 0.95
   battery_controllable: false # Victron ESS regelt selbst, die KI steuert die Batterie nicht
-  battery_ems_h: 12          # so weit voraus wird die Eigenregelung genau nachgebildet
+  battery_ems_h: 6           # so weit voraus wird die Eigenregelung genau nachgebildet
 
 house:
   ua_kw_per_k: 0.35         # Startwert, wird aus Daten gelernt

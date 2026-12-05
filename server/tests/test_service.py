@@ -56,7 +56,11 @@ def test_example_config_plans_with_dhw_tank_and_octopus_windows():
     assert len(cheap) / len(on) > 0.6
 
 
-def test_example_config_plans_with_pv_forecast_and_battery():
+import pytest
+
+
+@pytest.mark.parametrize("legionella_due", [False, True])
+def test_example_config_plans_with_pv_forecast_and_battery(legionella_due):
     import time
     from datetime import datetime, timedelta
 
@@ -82,6 +86,7 @@ def test_example_config_plans_with_pv_forecast_and_battery():
         "wp_laeuft": False,
         "pv_prognose": pv,
         "batterie_soc": 40,
+        "legionellen_letzte": None if legionella_due else (now - timedelta(days=2)).isoformat(),
     }
     snap = snapshot_from_state(msg, CFG)
     assert len(snap.pv_forecast) == 72 and snap.battery_soc_pct == 40

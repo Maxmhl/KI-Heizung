@@ -42,9 +42,10 @@ def test_plan_has_valid_until_and_current_step():
 def test_legionella_lift_uses_heater_rod_in_cheap_hours():
     full, res = _run(_snap(last_legionella=None), PlannerConfig(horizon_h=24, dhw_mode="speicher", legionella_by="heizstab"),
                      rod_kw=6.0, rod_target="dhw")
-    rod_steps = [s for s in full["steps"] if s["heater_rod"]]
-    assert rod_steps and all(s["dhw_target"] == 60 for s in rod_steps)
-    assert all(s["price_ct"] == 22 for s in rod_steps)
+    # Legionellen-Block mit dem Heizstab in der günstigen Zeit. Mit Verdichter-Stillstand vor
+    # jeder Ventilumschaltung darf der Stab außerdem kurz das WW-Minimum halten.
+    rod_steps = [s for s in full["steps"] if s["heater_rod"] and s["dhw_target"] == 60]
+    assert rod_steps and all(s["price_ct"] == 22 for s in rod_steps)
 
 
 def test_heating_water_buffer_has_no_legionella_lift():
