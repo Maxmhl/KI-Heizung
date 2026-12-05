@@ -17,6 +17,8 @@ location:                   # für die Wettervorhersage (Open-Meteo)
   lat: 48.14
   lon: 11.58
 
+timezone: Europe/Berlin     # IANA-Zeitzone für Sommer-/Winterzeit und lokale Tarif-/Holzfenster
+
 # Octopus Wärmepumpentarif: 02-06 und 12-16 Uhr je 18 ct/kWh
 tariff:
   base_price_ct: 24.0       # außerhalb der günstigen Fenster
