@@ -34,6 +34,8 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
     """Wertet die ``heizung/state``-Nachricht aus dem HA-Paket aus."""
     try:
         now = datetime.fromisoformat(msg["time"])
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("Zeitstempel muss eine Zeitzone enthalten")
         zone_name = cfg.get("timezone", "Europe/Berlin")
         now = now.astimezone(ZoneInfo(zone_name))
     except (KeyError, TypeError, ValueError):
