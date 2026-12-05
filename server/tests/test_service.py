@@ -129,3 +129,29 @@ def test_snapshot_requires_valid_diverter_position():
         "wp_modus": "unknown",
     }
     assert snapshot_from_state(msg, CFG) is None
+
+
+def test_snapshot_uses_configured_iana_timezone_for_dst():
+    msg = {
+        "time": "2026-03-29T01:55:00+01:00",
+        "outdoor": 1.5,
+        "puffer": [[60, 50, 40], [45, 40, 35], [35, 32, 30]],
+        "ww": [50, 48, 40],
+        "wp_laeuft": False,
+        "wp_modus": "puffer",
+    }
+    snap = snapshot_from_state(msg, CFG)
+    assert snap is not None
+    assert getattr(snap.now.tzinfo, "key", None) == "Europe/Berlin"
+
+
+def test_snapshot_rejects_naive_timestamp():
+    msg = {
+        "time": "2026-12-05T14:07:00",
+        "outdoor": 1.5,
+        "puffer": [[60, 50, 40], [45, 40, 35], [35, 32, 30]],
+        "ww": [50, 48, 40],
+        "wp_laeuft": False,
+        "wp_modus": "puffer",
+    }
+    assert snapshot_from_state(msg, CFG) is None
