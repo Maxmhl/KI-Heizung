@@ -91,6 +91,28 @@ const SERIES = {
   flow_2: { label: 'Vorlauf HK 2', unit: '°C', color: '#8cc4ff', get: (s) => get(s, 'circuits.1.flow') },
   flow_3: { label: 'Vorlauf HK 3', unit: '°C', color: '#9fe0bf', get: (s) => get(s, 'circuits.2.flow') },
 };
+// Sperren/Störungen als Liste: Simulator liefert locks als Objekt {holz, uebertemperatur, sensoren_ok, ich_heize_an}
+// plus faults[] und server_online; ältere Formate als Liste.
+const LOCK_NAMES = { holz: 'Holz-Sperre', uebertemperatur: 'Übertemperatur', ich_heize_an: '„Ich heize an“' };
+function activeLocks(sf) {
+  if (!sf) return [];
+  const out = [];
+  const l = sf.locks;
+  if (Array.isArray(l)) out.push(...l.map(String));
+  else if (l && typeof l === 'object') {
+    for (const [k, v] of Object.entries(l)) {
+      if (k === 'sensoren_ok') { if (v === false) out.push('Sensorfehler'); }
+      else if (v === true) out.push(LOCK_NAMES[k] || k);
+    }
+  }
+  if (Array.isArray(sf.faults)) out.push(...sf.faults.map((f) => (typeof f === 'string' ? f : f.text || f.type || JSON.stringify(f))));
+  if (sf.server_online === false) out.push('KI-Server offline');
+  return out;
+}
+function hpName(hp, i) {
+  const id = hp.id ?? i + 1;
+  return typeof id === 'string' && /^wp\d+$/i.test(id) ? id.toUpperCase().replace('WP', 'WP ') : `WP ${id}`;
+}
 function sum(arr, key) {
   if (!Array.isArray(arr)) return null;
   const vals = arr.map((x) => x && x[key]).filter(isNum);
@@ -121,14 +143,14 @@ function diffForLog(prev, s) {
   if (!prev) return;
   const mode = get(s, 'safety.mode'), pmode = get(prev, 'safety.mode');
   if (mode && mode !== pmode) log(`Betriebsart: ${pmode || '–'} → ${mode}`, mode === 'ki' ? '' : 'warn');
-  const locks = (get(s, 'safety.locks') || []).join(', '), plocks = (get(prev, 'safety.locks') || []).join(', ');
+  const locks = activeLocks(s.safety).join(', '), plocks = activeLocks(prev.safety).join(', ');
   if (locks !== plocks) log(locks ? `Sperre aktiv: ${locks}` : 'Alle Sperren aufgehoben', locks ? 'warn' : '');
   if (get(s, 'safety.plan_valid') !== get(prev, 'safety.plan_valid') && get(s, 'safety.plan_valid') != null)
     log(get(s, 'safety.plan_valid') ? 'KI-Plan gültig' : 'Kein gültiger KI-Plan → Fallback', get(s, 'safety.plan_valid') ? '' : 'warn');
   (s.heatpumps || []).forEach((hp, i) => {
     const p = (prev.heatpumps || [])[i];
-    if (p && hp.on !== p.on) log(`WP ${hp.id ?? i + 1} ${hp.on ? 'an' : 'aus'}${hp.on && hp.mode ? ' (' + hp.mode + ')' : ''}`);
-    else if (p && hp.on && hp.mode !== p.mode) log(`WP ${hp.id ?? i + 1} wechselt auf ${hp.mode}`);
+    if (p && hp.on !== p.on) log(`${hpName(hp, i)} ${hp.on ? 'an' : 'aus'}${hp.on && hp.mode ? ' (' + hp.mode + ')' : ''}`);
+    else if (p && hp.on && hp.mode !== p.mode) log(`${hpName(hp, i)} wechselt auf ${hp.mode}`);
   });
   if (get(s, 'dhw.shower') && !get(prev, 'dhw.shower')) log('Dusche läuft');
   if (get(s, 'dhw.rod') !== get(prev, 'dhw.rod')) log(`Heizstab ${get(s, 'dhw.rod') ? 'an' : 'aus'}`);
@@ -151,11 +173,12 @@ function render(s) {
   run.textContent = s.running ? 'Pause' : 'Start';
   run.classList.toggle('primary', true);
   for (const b of $('speeds').children) b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === (s.speed ?? -1)));
-  if (s.scenario && $('scenario').value !== s.scenario && document.activeElement !== $('scenario')) $('scenario').value = s.scenario;
+  // Snapshot nennt das Szenario per id oder per Name
+  const scen = (state.info?.scenarios || []).find((x) => x.id === s.scenario || x.name === s.scenario);
+  if (scen && $('scenario').value !== scen.id && document.activeElement !== $('scenario')) $('scenario').value = scen.id;
   if (s.controller && document.activeElement !== $('controller')) $('controller').value = s.controller;
-  const scen = (state.info?.scenarios || []).find((x) => x.id === s.scenario);
   $('subtitle').textContent = `Szenario ${scen ? scen.name : s.scenario || '–'} · Regler ${s.controller === 'fallback' ? 'Fallback' : 'KI-Server'}`
-    + (isNum(s.persons_home) ? ` · ${s.persons_home} Personen zu Hause` : '');
+    + (isNum(s.persons_home) ? ` · ${s.persons_home} ${s.persons_home === 1 ? 'Person' : 'Personen'} zu Hause` : '');
 
   renderSchema(s);
   renderRooms(s);
@@ -170,7 +193,7 @@ function node(title, lines, cls = '') {
 
 function renderSchema(s) {
   const hps = s.heatpumps || [];
-  const prod = hps.map((hp, i) => node(`WP ${hp.id ?? i + 1}${hp.unit ? ' (' + hp.unit + ')' : ''}`, [
+  const prod = hps.map((hp, i) => node(`${hpName(hp, i)}${hp.unit ? ' (' + hp.unit + ')' : ''}`, [
     h('span', { class: 'num' + (hp.on ? ' state-on' : '') }, hp.on ? `${fmt(hp.p_el, 1)} kW el · ${fmt(hp.p_th, 1)} th` : 'aus'),
     h('span', { class: 'mut' }, `${hp.mode || '–'} · COP ${fmt(hp.cop, 1)}`),
     h('span', { class: 'mut num' }, `VL ${fmt(hp.flow, 1)} / RL ${fmt(hp.ret, 1)} °C`),
@@ -206,14 +229,14 @@ function renderSchema(s) {
     h('span', { class: 'num' }, `${fmt(c.flow, 1)} / ${fmt(c.ret, 1)} °C`),
     h('span', { class: 'mut' }, `Pumpe ${c.pump ? 'an' : 'aus'} · Mischer-Soll ${fmt(c.mixer, 1, '°C')}`),
     ...(c.rooms || []).flatMap((r) => [
-      h('div', { class: 'row small' }, h('span', {}, r.name || r.id), h('span', { class: 'num' }, `${fmt(r.t, 1)} `, h('span', { class: 'mut' }, `/ ${fmt(r.target, 1)}`))),
+      h('div', { class: 'row small' }, h('span', {}, r.name || r.id, r.window_open ? ' · Fenster offen' : ''), h('span', { class: 'num' }, `${fmt(r.t, 1)} `, h('span', { class: 'mut' }, `/ ${fmt(r.target, 1)}`))),
       h('div', { class: 'bar', title: `Ventil ${fmt(pct(r.valve), 0, '%')}` }, h('div', { style: `width:${Math.max(0, Math.min(100, pct(r.valve) || 0))}%` })),
     ]),
   ], c.pump ? '' : 'off')));
 
   const d = s.dhw || {};
   const sf = s.safety || {};
-  const locks = sf.locks || [];
+  const locks = activeLocks(sf);
   $('side').replaceChildren(
     node('Warmwasser 800 l', [
       h('span', { class: 'num' }, `oben ${fmt(d.top, 1, '°C')}`),
@@ -239,8 +262,8 @@ function renderRooms(s) {
     const rads = r.radiators && r.radiators.length ? r.radiators : [{}];
     rads.forEach((rad, k) => rows.push(h('tr', {},
       h('td', {}, k ? '' : c.name || `HK ${c.id ?? i + 1}`),
-      h('td', {}, k ? '' : r.name || r.id || '–'),
-      h('td', {}, rad.type || rad.id || '–'),
+      h('td', {}, k ? '' : (r.name || r.id || '–') + (r.window_open ? ' (Fenster offen)' : '')),
+      h('td', {}, ({ fussboden: 'Fußboden', heizkoerper: 'Heizkörper' }[rad.type] || rad.type || rad.id || '–') + (isNum(rad.p_nenn) ? ` (${fmt(rad.p_nenn, 1)} kW Nenn)` : '')),
       h('td', { class: 'r num' }, k ? '' : fmt(r.t, 1, '°C')),
       h('td', { class: 'r num' }, k ? '' : fmt(r.target, 1, '°C')),
       h('td', { class: 'r num' }, k ? '' : fmt(pct(r.valve), 0, '%')),
@@ -386,7 +409,7 @@ function drawChart() {
     ],
     series: [{ label: 'Sim-Zeit', value: (u, v) => (v == null ? '–' : fmtSim(new Date(v * 1000))) },
       ...series.map((s) => ({ label: s.label, stroke: s.color, width: 1.6, dash: s.dash, scale: s.unit, spanGaps: false,
-        value: (u, v) => (v == null ? '–' : fmt(v, 1, s.unit)) }))],
+        points: { show: false }, value: (u, v) => (v == null ? '–' : fmt(v, 1, s.unit)) }))],
   };
   if (plot) plot.destroy();
   plot = new uPlot(opts, [xs, ...cols], el);
