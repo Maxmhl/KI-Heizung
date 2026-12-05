@@ -1,8 +1,9 @@
 # KI-Heizung
 
-Selbstlernende Heizungssteuerung für Home Assistant: zwei Wärmepumpen (2 × 16 kW,
-Master/Slave, Modbus RTU), 3 × 1000-l-Puffer, Warmwasserspeicher, Heizstab (nur an/aus),
-3 Heizkreise und ein Fröling S9 (Holz, nur per Benachrichtigung "Ofen anheizen").
+Selbstlernende Heizungssteuerung für Home Assistant: zwei Newntide R290 (2 × 16 kW,
+Master/Slave, Modbus RTU), 3 × 1000-l-Puffer in Reihe, Frischwasserstation mit 2-kW-Heizstab
+(nur an/aus), 3 Heizkreise und ein Fröling S9 (Holz, nur per Benachrichtigung "Ofen anheizen").
+Stromtarif: Octopus Wärmepumpentarif, 02–06 und 12–16 Uhr je 18 ct/kWh.
 
 Architektur und Plan: [Planungsdokument](https://claude.ai/artifact/1M3YcxQZ6GZtU68UyAQvCN)
 
@@ -41,12 +42,15 @@ HA-Automationen. Ohne gültigen Plan (`now() >= valid_until`) läuft der Fallbac
 
 ## Inbetriebnahme
 
-1. `homeassistant/packages/ki_heizung.yaml` nach `config/packages/` kopieren,
+1. Wärmepumpe anbinden: `homeassistant/examples/modbus_waermepumpe.yaml` (Newntide-Register
+   aus dem Hersteller-Dokument BP-MODBUS) übernehmen. Vorher HR 6400/6402/6426 auslesen,
+   Heizkurve (6426) auf 0 stellen.
+2. `homeassistant/packages/ki_heizung.yaml` nach `config/packages/` kopieren,
    Platzhalter-Entities ersetzen (Liste oben in der Datei), HA neu starten.
    Der Schattenmodus ist an: es wird nichts geschaltet.
-2. Server: `cd server && cp config.example.yaml config.yaml`, anpassen,
+3. Server: `cd server && cp config.example.yaml config.yaml`, anpassen,
    `docker compose up -d`.
-3. Tests: `cd server && pip install -e .[dev] && pytest`.
+4. Tests: `cd server && pip install -e .[dev] && pytest`.
 
 ## Phasen
 

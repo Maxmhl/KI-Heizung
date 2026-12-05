@@ -16,13 +16,11 @@
 #
 # PLATZHALTER – vor dem Einsatz durch deine echten Entity-IDs ersetzen:
 #   sensor.puffer1_oben/_mitte/_unten … sensor.puffer3_unten  (9 Fühler)
-#   sensor.ww_oben/_mitte/_unten                             (WW-Speicher)
+#   sensor.ww_oben/_mitte/_unten   (optional; bei Frischwasserstation nicht nötig)
 #   sensor.aussentemperatur
-#   switch.wp_freigabe            Freigabe der WP-Kaskade (Master, Modbus)
-#   number.wp_vorlauf_soll        Vorlauf-Soll der Kaskade (Modbus)
-#   number.wp_ww_soll             WW-Soll (Modbus, falls vorhanden)
-#   binary_sensor.wp_laeuft       Verdichter läuft
-#   switch.heizstab               nur hart an/aus
+#   switch.wp_freigabe, number.wp_vorlauf_soll, binary_sensor.wp_laeuft
+#                                 kommen aus examples/modbus_waermepumpe.yaml (Newntide R290)
+#   switch.heizstab               2 kW in der Frischwasserstation, nur hart an/aus
 #   switch.heizkreis1_pumpe … switch.heizkreis3_pumpe
 #   sensor.froeling_s9_status     Status des Holzkessels (falls in HA)
 #   group.ki_heizung_raeume_temp  Gruppe aller Raumtemperatur-Sensoren
@@ -407,12 +405,16 @@ automation:
                   soll: >
                     {{ [state_attr('sensor.ki_heizung_plan_aktuell', 'wp_flow_setpoint') | float(bedarf),
                         vorlauf_max] | min }}
-              - action: "switch.turn_{{ 'on' if (plan_wp and not gesperrt) else 'off' }}"
-                target:
-                  entity_id: switch.wp_freigabe
+              - if:   # nur schalten, wenn sich etwas ändert (Impuls-Coils nicht jede Minute senden)
+                  - condition: template
+                    value_template: "{{ is_state('switch.wp_freigabe', 'on') != (plan_wp and not gesperrt) }}"
+                then:
+                  - action: "switch.turn_{{ 'on' if (plan_wp and not gesperrt) else 'off' }}"
+                    target:
+                      entity_id: switch.wp_freigabe
               - if:
                   - condition: template
-                    value_template: "{{ (states('number.wp_vorlauf_soll') | float(0) - soll) | abs >= 0.5 }}"
+                    value_template: "{{ (states('number.wp_vorlauf_soll') | float(0) - soll) | abs >= 1 }}"
                 then:
                   - action: number.set_value
                     target:
@@ -428,18 +430,23 @@ automation:
                   entity_id: [switch.heizkreis1_pumpe, switch.heizkreis2_pumpe, switch.heizkreis3_pumpe]
         # 2) Fallback: Heizkurve + Puffer mit Hysterese, kein Heizstab
         default:
-          - action: >
-              {% if gesperrt %}switch.turn_off
-              {% elif oben < bedarf %}switch.turn_on
-              {% elif oben >= bedarf + 8 %}switch.turn_off
-              {% elif is_state('switch.wp_freigabe', 'on') %}switch.turn_on
-              {% else %}switch.turn_off{% endif %}
-            target:
-              entity_id: switch.wp_freigabe
+          - variables:
+              wp_soll: >
+                {% if gesperrt %}false
+                {% elif oben < bedarf %}true
+                {% elif oben >= bedarf + 8 %}false
+                {% else %}{{ is_state('switch.wp_freigabe', 'on') }}{% endif %}
+          - if:
+              - condition: template
+                value_template: "{{ is_state('switch.wp_freigabe', 'on') != wp_soll }}"
+            then:
+              - action: "switch.turn_{{ 'on' if wp_soll else 'off' }}"
+                target:
+                  entity_id: switch.wp_freigabe
           - if:
               - condition: template
                 value_template: >
-                  {{ (states('number.wp_vorlauf_soll') | float(0) - ([bedarf + 8, vorlauf_max] | min)) | abs >= 0.5 }}
+                  {{ (states('number.wp_vorlauf_soll') | float(0) - ([bedarf + 8, vorlauf_max] | min)) | abs >= 1 }}
             then:
               - action: number.set_value
                 target:

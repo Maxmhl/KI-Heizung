@@ -1,63 +1,225 @@
-# Vorlage: Wärmepumpen-Kaskade (2 x 16 kW, Master/Slave) per Modbus RTU.
-# OFFEN: Hersteller/Modell fehlt noch – Registeradressen unten sind PLATZHALTER.
-# Im Master/Slave-Betrieb wird in der Regel nur der Master angesprochen;
-# er verteilt die Leistung auf den Slave.
+# =============================================================================
+# Newntide R290 Kaskade (2 x 16 kW, Master/Slave) per Modbus RTU
+#
+# Quelle der Register: Newntide "BP-MODBUS_English-Version.xlsx"
+# (https://www.newntide.nl/wp-content/uploads/2026/04/BP-MODBUS_English-Version.xlsx,
+#  gespiegelt in github.com/RSloot2000/BataviaHeat-Heat-Pump/docs).
+# Erfahrungen der Community: github.com/RSloot2000/BataviaHeat-Heat-Pump/issues/3, /5, /7
+#
+# WICHTIG – noch nicht an deiner Anlage geprüft:
+#   * Vor dem ersten Schreiben 6400, 6402, 6426 auslesen und notieren.
+#   * Die Heizkurve muss aus sein (HR 6426 = 0), sonst ignoriert die WP den Sollwert.
+#   * HR 6402 ist ein Parameter (vermutlich EEPROM): nur bei Änderung >= 1 K und
+#     höchstens alle 15 min schreiben (siehe Automation unten).
+#   * Das Bedienteil/Tablet bleibt Master am Bus. Adapter an A2/B2 des Reglers;
+#     falls Schreiben ignoriert wird, ist A2/B2 evtl. ein eigenes Bussegment.
+#   * Die Befehle (Coils) wirken auf die ganze Kaskade (Master verteilt auf Modul 1#).
+#     Messwerte gibt es je Modul: Modul 1# = Modul 0# + 256.
+# =============================================================================
+
 modbus:
-  - name: waermepumpe
+  - name: newntide
     type: serial
     method: rtu
-    port: /dev/ttyUSB0        # USB-RS485-Adapter
+    port: /dev/ttyUSB0          # USB-RS485-Adapter (Pfad anpassen, besser /dev/serial/by-id/...)
     baudrate: 9600
     bytesize: 8
     parity: N
     stopbits: 1
+    delay: 1
+    message_wait_milliseconds: 50
     sensors:
-      - name: "WP Vorlauf ist"
+      # ---- Anlage (FC04 Input-Register) ----
+      - name: "WP Anlagenstatus"           # Bits: B0 Standby, B1 Anlauf, B2 läuft, B4 Alarm, B9 Fehler
+        unique_id: newntide_unit_status
         slave: 1
-        address: 0            # PLATZHALTER
+        address: 768
         input_type: input
-        unit_of_measurement: "°C"
-        device_class: temperature
+        scan_interval: 15
+      - name: "WP Betriebsart aktuell"     # 0 aus, 1 Kühlen, 2 Heizen, 3 Auto, 4 Warmwasser
+        unique_id: newntide_current_mode
+        slave: 1
+        address: 771
+        input_type: input
+        scan_interval: 30
+      - name: "WP Betriebszustand"         # 0 Standby, 1 Anlauf, 2 läuft, 3 Abschalten, 4 Alarm
+        unique_id: newntide_operating_status
+        slave: 1
+        address: 793
+        input_type: input
+        scan_interval: 15
+      # ---- Modul 0# (Master) ----
+      - name: "WP0 Rücklauf"
+        unique_id: newntide_m0_return
+        slave: 1
+        address: 1348
+        input_type: input
+        data_type: int16
         scale: 0.1
         precision: 1
-      - name: "WP Leistung elektrisch"
+        unit_of_measurement: "°C"
+        device_class: temperature
+      - name: "WP0 Vorlauf"
+        unique_id: newntide_m0_outlet
         slave: 1
-        address: 0            # PLATZHALTER
+        address: 1349
         input_type: input
-        unit_of_measurement: "W"
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "°C"
+        device_class: temperature
+      - name: "WP Gesamt-Vorlauf"
+        unique_id: newntide_total_outlet
+        slave: 1
+        address: 1350
+        input_type: input
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "°C"
+        device_class: temperature
+      - name: "WP Außentemperatur"
+        unique_id: newntide_ambient
+        slave: 1
+        address: 1351
+        input_type: input
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "°C"
+        device_class: temperature
+      - name: "WP0 Durchfluss"
+        unique_id: newntide_m0_flow
+        slave: 1
+        address: 1353
+        input_type: input
+        unit_of_measurement: "L/h"
+      - name: "WP0 Verdichterleistung"
+        unique_id: newntide_m0_power
+        slave: 1
+        address: 1326
+        input_type: input
+        scale: 0.01
+        precision: 2
+        unit_of_measurement: "kW"
         device_class: power
-    binary_sensors:
-      - name: "WP läuft"      # -> binary_sensor.wp_laeuft
+      # ---- Modul 1# (Slave) = Modul 0# + 256 ----
+      - name: "WP1 Rücklauf"
+        unique_id: newntide_m1_return
         slave: 1
-        address: 0            # PLATZHALTER
-        input_type: coil
-    switches:
-      - name: "WP Freigabe"   # -> switch.wp_freigabe
+        address: 1604
+        input_type: input
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "°C"
+        device_class: temperature
+      - name: "WP1 Vorlauf"
+        unique_id: newntide_m1_outlet
         slave: 1
-        address: 0            # PLATZHALTER
-        write_type: holding
-        command_on: 1
-        command_off: 0
+        address: 1605
+        input_type: input
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "°C"
+        device_class: temperature
+      - name: "WP1 Durchfluss"
+        unique_id: newntide_m1_flow
+        slave: 1
+        address: 1609
+        input_type: input
+        unit_of_measurement: "L/h"
+      - name: "WP1 Verdichterleistung"
+        unique_id: newntide_m1_power
+        slave: 1
+        address: 1582
+        input_type: input
+        scale: 0.01
+        precision: 2
+        unit_of_measurement: "kW"
+        device_class: power
+      # ---- Parameter (FC03 Holding-Register, °C ganzzahlig) ----
+      - name: "WP Heiz-Soll (HR 6402)"
+        unique_id: newntide_heating_setpoint
+        slave: 1
+        address: 6402
+        input_type: holding
+        unit_of_measurement: "°C"
+        device_class: temperature
+        scan_interval: 60
+      - name: "WP Heizkurve (HR 6426)"    # muss 0 sein, damit 6402 gilt
+        unique_id: newntide_heating_curve
+        slave: 1
+        address: 6426
+        input_type: holding
+        scan_interval: 600
+      - name: "WP Regelmodus (HR 6400)"   # 1 Kühlen, 2 Heizen, 3 Auto
+        unique_id: newntide_control_mode
+        slave: 1
+        address: 6400
+        input_type: holding
+        scan_interval: 600
 
-# Vorlauf-Soll als number-Entity: number.wp_vorlauf_soll
-# Die Modbus-Integration hat keine number-Plattform, daher input_number + Automation:
-input_number:
-  wp_vorlauf_soll:
-    name: "WP Vorlauf Soll"
-    min: 25
-    max: 60
-    step: 0.5
-    unit_of_measurement: "°C"
-automation:
-  - id: wp_vorlauf_soll_schreiben
-    alias: "WP: Vorlauf-Soll per Modbus schreiben"
-    triggers:
-      - trigger: state
-        entity_id: input_number.wp_vorlauf_soll
-    actions:
-      - action: modbus.write_register
-        data:
-          hub: waermepumpe
-          slave: 1
-          address: 0          # PLATZHALTER
-          value: "{{ (states('input_number.wp_vorlauf_soll') | float * 10) | int }}"
+template:
+  - binary_sensor:
+      - name: "WP läuft"                    # -> binary_sensor.wp_laeuft
+        unique_id: wp_laeuft
+        state: "{{ states('sensor.wp_betriebszustand') | int(0) == 2 }}"
+      - name: "WP Störung"
+        unique_id: wp_stoerung
+        device_class: problem
+        state: >
+          {% set s = states('sensor.wp_anlagenstatus') | int(0) %}
+          {{ (s // 16) % 2 == 1 or (s // 512) % 2 == 1 }}
+  - sensor:
+      - name: "WP Verdichterleistung gesamt"
+        unique_id: wp_leistung_gesamt
+        unit_of_measurement: "kW"
+        device_class: power
+        state: >
+          {{ (states('sensor.wp0_verdichterleistung') | float(0)
+              + states('sensor.wp1_verdichterleistung') | float(0)) | round(2) }}
+  - number:
+      - name: "WP Vorlauf Soll"             # -> number.wp_vorlauf_soll (vom KI-Paket benutzt)
+        unique_id: wp_vorlauf_soll
+        min: 25
+        max: 60
+        step: 1
+        unit_of_measurement: "°C"
+        state: "{{ states('sensor.wp_heiz_soll_hr_6402') | float(45) }}"
+        set_value:
+          - condition: template            # EEPROM schonen: nur bei >= 1 K Änderung
+            value_template: >
+              {{ (value | round(0) - states('sensor.wp_heiz_soll_hr_6402') | float(0)) | abs >= 1 }}
+          - condition: template            # und höchstens alle 15 Minuten
+            value_template: >
+              {{ states.sensor.wp_heiz_soll_hr_6402 is none
+                 or (now() - states.sensor.wp_heiz_soll_hr_6402.last_changed).total_seconds() > 900 }}
+          - action: modbus.write_register
+            data:
+              hub: newntide
+              slave: 1
+              address: 6402
+              value: "{{ value | round(0) | int }}"
+  - switch:
+      - name: "WP Freigabe"                 # -> switch.wp_freigabe
+        unique_id: wp_freigabe
+        # Ein/Aus sind zwei getrennte Impuls-Coils (FC05, 0xFF00): 0 = Ein, 1 = Aus.
+        # Ohne state-Template merkt sich HA den letzten Befehl (optimistisch); der
+        # Betriebszustand (HR 793) zeigt im Standby auch bei eingeschalteter Anlage 0.
+        turn_on:
+          - action: modbus.write_coil
+            data:
+              hub: newntide
+              slave: 1
+              address: 0
+              state: true
+        turn_off:
+          - action: modbus.write_coil
+            data:
+              hub: newntide
+              slave: 1
+              address: 1
+              state: true

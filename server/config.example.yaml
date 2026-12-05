@@ -10,39 +10,39 @@ location:                   # für die Wettervorhersage (Open-Meteo)
   lat: 48.14
   lon: 11.58
 
-# Octopus Wärmepumpentarif: OFFEN – genaue Zeitfenster und Preise eintragen
+# Octopus Wärmepumpentarif: 02-06 und 12-16 Uhr je 18 ct/kWh
 tariff:
-  base_price_ct: 32.0
+  base_price_ct: 30.0       # OFFEN: Preis außerhalb der günstigen Fenster
   windows:
-    - {start: "02:00", end: "06:00", price_ct: 22.0}
-    - {start: "12:00", end: "16:00", price_ct: 22.0}
+    - {start: "02:00", end: "06:00", price_ct: 18.0}
+    - {start: "12:00", end: "16:00", price_ct: 18.0}
 
 buffer:
   volume_per_tank_l: 1000
-  topology: series          # "series" (Reihe) oder "parallel" (Tichelmann) – OFFEN
+  topology: series          # Puffer in Reihe (P1 oben = heißester Punkt)
 
 dhw:
-  volume_l: 500             # OFFEN
+  volume_l: 0               # Frischwasserstation: kein Trinkwasserspeicher
 
 planner:
   horizon_h: 48
   t_return: 30.0
-  t_required_flow: 40.0
+  t_required_flow: 50.0     # FriWa braucht ~50 °C oben im Puffer für 45 °C Zapftemperatur
   buffer_t_max: 80.0
   buffer_reserve_min_kwh: 15.0
-  dhw_mode: speicher        # "speicher" oder "friwa" – OFFEN
+  dhw_mode: friwa           # Warmwasser kommt über die Frischwasserstation aus dem Puffer
   dhw_t_wp_max: 52.0
   dhw_t_min: 45.0
   t_room_target: 21.0
 
 optimizer:
   step_h: 0.25
-  wp_max_kw: 32.0           # 2 x 16 kW Master/Slave
-  wp_min_kw: 5.0            # OFFEN: kleinste Modulationsstufe
+  wp_max_kw: 32.0           # 2 x 16 kW Newntide R290, Master/Slave
+  wp_min_kw: 5.0            # Annahme: kleinste stabile Leistung der Kaskade
   wp_min_run_steps: 2
   start_penalty_ct: 5.0
-  rod_kw: 0.0               # OFFEN: Heizstab-Leistung (0 = nicht verplanen)
-  rod_target: dhw           # OFFEN: Heizstab sitzt im "dhw" oder "buffer"
+  rod_kw: 2.0               # Heizstab 2 kW in der Frischwasserstation
+  rod_target: buffer        # wirkt (wie die FriWa) auf die Puffer-Energie
   wood_enabled: true
   wood_burn_kwh: 50.0
   wood_burn_h: 4.0
