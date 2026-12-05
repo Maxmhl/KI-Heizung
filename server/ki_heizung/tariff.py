@@ -63,5 +63,10 @@ class TimeOfUseTariff:
 
 
 def _t(s: str) -> time:
-    h, m = s.split(":")
-    return time(int(h) % 24, int(m))
+    try:
+        h, m = (int(part) for part in s.split(":"))
+    except (AttributeError, TypeError, ValueError):
+        raise ValueError(f"Ungültige Tarifzeit: {s!r}") from None
+    if not (0 <= h < 24 and 0 <= m < 60):
+        raise ValueError(f"Ungültige Tarifzeit: {s!r}")
+    return time(h, m)
