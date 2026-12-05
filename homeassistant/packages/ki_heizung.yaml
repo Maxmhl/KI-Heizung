@@ -16,6 +16,7 @@
 #
 # PLATZHALTER – vor dem Einsatz durch deine echten Entity-IDs ersetzen:
 #   sensor.puffer1_oben/_mitte/_unten … sensor.puffer3_unten  (9 Fühler)
+#   sensor.friwa_oben, sensor.friwa_unten  Fühler der Frischwasserstation (Duscherkennung)
 #   sensor.ww_oben/_mitte/_unten   (optional; bei Frischwasserstation nicht nötig)
 #   sensor.aussentemperatur
 #   switch.wp_freigabe, number.wp_vorlauf_soll, binary_sensor.wp_laeuft
@@ -547,6 +548,7 @@ automation:
               'puffer': n.p,
               'ww': [states('sensor.ww_oben') | float(none), states('sensor.ww_mitte') | float(none),
                      states('sensor.ww_unten') | float(none)],
+              'friwa': [states('sensor.friwa_oben') | float(none), states('sensor.friwa_unten') | float(none)],
               'wp_laeuft': wp_an,
               'wp_modus': state_attr('sensor.ki_heizung_plan_aktuell', 'wp_mode'),
               'wp_laufzeit_min': ((now() - states.binary_sensor.wp_laeuft.last_changed).total_seconds() / 60)

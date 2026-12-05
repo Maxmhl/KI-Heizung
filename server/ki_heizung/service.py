@@ -16,7 +16,7 @@ import aiomqtt
 import yaml
 
 from .buffer import build_stack
-from .dhw import DrawDetector
+from .dhw import FriwaDrawDetector
 from .learning import DhwProfile, Excitation
 from .optimizer import OptimizerConfig
 from .planner import PlannerConfig, PlantSnapshot, current_step, plan
@@ -84,7 +84,7 @@ class Service:
         self.weather_at: datetime | None = None
         self.last_plan: dict[str, Any] | None = None
         self.dhw_events: list[tuple[datetime, float]] = []
-        self.draw_detector = DrawDetector(volume_l=cfg.get("dhw", {}).get("volume_l", 500))
+        self.draw_detector = FriwaDrawDetector(**cfg.get("friwa_detector", {}))
 
     async def run(self) -> None:
         m = self.cfg["mqtt"]
@@ -107,15 +107,18 @@ class Service:
                 self._detect_draw(payload)
 
     def _detect_draw(self, payload: dict[str, Any]) -> None:
-        """Duschen/Zapfungen aus dem Temperaturabfall im WW-Speicher erkennen."""
-        ww = payload.get("ww") or []
-        if len(ww) < 3 or ww[1] is None or ww[-1] is None:
+        """Duschen/Zapfungen aus den zwei Fühlern der Frischwasserstation erkennen."""
+        fw = payload.get("friwa") or []
+        if len(fw) < 2 or fw[0] is None or fw[1] is None:
             return
-        charging = bool(payload.get("wp_laeuft")) and payload.get("wp_modus") == "warmwasser"
-        ev = self.draw_detector.update(datetime.fromisoformat(payload["time"]), ww[1], ww[-1], charging)
+        ev = self.draw_detector.update(datetime.fromisoformat(payload["time"]), fw[0], fw[1])
         if ev:
             self.dhw_events.append((ev.start, ev.energy_kwh))
-            self._log_jsonl("dhw_events.jsonl", {"start": ev.start.isoformat(), "end": ev.end.isoformat(), "kwh": ev.energy_kwh})
+            self._log_jsonl(
+                "dhw_events.jsonl",
+                {"start": ev.start.isoformat(), "end": ev.end.isoformat(), "kwh": round(ev.energy_kwh, 2),
+                 "dusche": ev.shower},
+            )
 
     async def _loop(self, client: aiomqtt.Client) -> None:
         step = timedelta(hours=self.ocfg.step_h)

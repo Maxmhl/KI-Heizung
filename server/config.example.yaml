@@ -12,7 +12,7 @@ location:                   # für die Wettervorhersage (Open-Meteo)
 
 # Octopus Wärmepumpentarif: 02-06 und 12-16 Uhr je 18 ct/kWh
 tariff:
-  base_price_ct: 30.0       # OFFEN: Preis außerhalb der günstigen Fenster
+  base_price_ct: 24.0       # außerhalb der günstigen Fenster
   windows:
     - {start: "02:00", end: "06:00", price_ct: 18.0}
     - {start: "12:00", end: "16:00", price_ct: 18.0}
@@ -23,6 +23,13 @@ buffer:
 
 dhw:
   volume_l: 0               # Frischwasserstation: kein Trinkwasserspeicher
+
+# Duscherkennung an der Frischwasserstation (Fühler oben/unten, kein Durchfluss)
+friwa_detector:
+  start_spread_k: 12.0      # Spreizung oben-unten, ab der gezapft wird
+  end_spread_k: 6.0
+  drop_k_per_min: 3.0       # oder: unterer Fühler fällt so schnell
+  draw_kw: 17.0             # geschätzte Zapfleistung (Dusche ~8 l/min x 30 K)
 
 planner:
   horizon_h: 48
