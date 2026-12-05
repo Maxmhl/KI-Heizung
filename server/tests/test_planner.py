@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from ki_heizung.buffer import build_stack
 from ki_heizung.optimizer import OptimizerConfig
@@ -67,3 +68,23 @@ def test_legionella_by_rod_800l_fits_one_cheap_window():
     full, _ = _run(snap, PlannerConfig(horizon_h=24, legionella_by="heizstab"), rod_kw=2.0, rod_target="dhw")
     rod = [s for s in full["steps"] if s["heater_rod"]]
     assert len(rod) >= 15 and all(s["price_ct"] == 22 for s in rod)
+
+
+def test_plan_uses_elapsed_time_across_spring_dst_jump():
+    berlin = ZoneInfo("Europe/Berlin")
+    snap = _snap(now=datetime(2026, 3, 29, 1, 55, tzinfo=berlin))
+    full, _ = _run(snap, PlannerConfig(horizon_h=2), wood_enabled=False)
+    assert full["steps"][0]["start"] == "2026-03-29T01:45:00+01:00"
+    assert full["steps"][1]["start"] == "2026-03-29T03:00:00+02:00"
+
+
+def test_planner_rejects_missing_dhw_measurements():
+    import pytest
+    with pytest.raises(ValueError, match="keine gültigen WW-Fühlerdaten"):
+        _run(_snap(dhw=None), PlannerConfig(horizon_h=2))
+
+
+def test_planner_rejects_non_integral_horizon():
+    import pytest
+    with pytest.raises(ValueError, match="ganzzahliges Vielfaches"):
+        _run(_snap(), PlannerConfig(horizon_h=2.1))
