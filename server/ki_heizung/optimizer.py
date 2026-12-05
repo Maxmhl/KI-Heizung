@@ -41,6 +41,7 @@ class OptimizerConfig:
     wp_max_kw: float = 32.0  # 2 x 16 kW Kaskade (thermisch)
     wp_min_kw: float = 5.0  # kleinste stabile Leistung der Kaskade
     wp_min_run_steps: int = 2
+    wp_min_off_steps: int = 1  # Verdichter-Mindeststillstand nach Herstellerangabe
     # Effizienz und Kosten gleich wichtig: 1 kWh Strom zählt so viel wie sein mittlerer
     # Preis (~21 ct). Jede kWh kostet also (21 + Preis) Punkte.
     energy_weight: float = 21.0  # Punkte je kWh Strom
@@ -209,11 +210,15 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     # Sperren aus HA
     for t in range(min(inp.wp_locked_steps, N)):
         hi[u.start + t] = 0
-    # Mindestlaufzeit, wenn die WP gerade läuft
+    # Mindestlauf-/Stillstandszeit des Verdichters
     if inp.wp_on_now and inp.wp_locked_steps == 0:
         for t in range(max(0, cfg.wp_min_run_steps - inp.wp_run_steps_now)):
             if t < N:
                 lo[u.start + t] = 1
+    elif not inp.wp_on_now:
+        off_remaining = max(0, cfg.wp_min_off_steps - inp.wp_off_steps_now)
+        for t in range(min(off_remaining, N)):
+            hi[u.start + t] = 0
     # Heizstab
     if cfg.rod_kw <= 0:
         hi[r] = 0
@@ -564,7 +569,7 @@ def _validate_problem(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: f
     if (not all(math.isfinite(v) for v in (cfg.wp_min_kw, cfg.wp_max_kw))
             or cfg.wp_min_kw < 0 or cfg.wp_max_kw <= 0 or cfg.wp_min_kw > cfg.wp_max_kw):
         raise ValueError("Ungültige WP-Leistungsgrenzen")
-    if cfg.wp_min_run_steps < 0 or inp.wp_run_steps_now < 0 or inp.wp_off_steps_now < 0 or inp.wp_locked_steps < 0:
+    if cfg.wp_min_run_steps < 0 or cfg.wp_min_off_steps < 0 or inp.wp_run_steps_now < 0 or inp.wp_off_steps_now < 0 or inp.wp_locked_steps < 0:
         raise ValueError("WP-Lauf- und Sperrzeiten dürfen nicht negativ sein")
     if (not math.isfinite(cfg.wood_lead_h) or not math.isfinite(cfg.battery_ems_h)
             or cfg.wood_lead_h < 0 or cfg.battery_ems_h < 0):
