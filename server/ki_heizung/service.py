@@ -36,7 +36,7 @@ def snapshot_from_state(msg: dict[str, Any], cfg: dict[str, Any]) -> PlantSnapsh
         now = datetime.fromisoformat(msg["time"])
         zone_name = cfg.get("timezone", "Europe/Berlin")
         now = now.astimezone(ZoneInfo(zone_name))
-    except (KeyError, TypeError, ValueError, KeyError):
+    except (KeyError, TypeError, ValueError):
         _LOGGER.error("Zustand ohne gültigen Zeitstempel – kein Plan")
         return None
     if now.tzinfo is None or now.utcoffset() is None:
