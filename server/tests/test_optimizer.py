@@ -132,3 +132,23 @@ def test_valve_does_not_change_during_minimum_compressor_run():
     assert len(switches) >= 1
     assert switches[0] >= 2
     assert not res.wp_on[switches[0]]
+
+
+def test_wood_burn_must_fit_inside_planning_horizon():
+    short = _inp(
+        price_ct=[1.0] * 4,
+        heat_demand_kw=[0.0] * 4,
+        dhw_demand_kw=[0.0] * 4,
+        cop_buffer=[3.5] * 4,
+        cop_dhw=[2.8] * 4,
+        e0=20.0,
+        e_min=0.0,
+        e_cap=150.0,
+    )
+    res = optimize(short, OptimizerConfig(
+        wood_enabled=True, wood_hours=(0, 24), wood_lead_h=0,
+        wood_burn_h=4.0, wood_burn_kwh=50.0,
+        wood_price_ct_per_kwh=0.0, wood_energy_factor=0.0,
+        wood_comfort_malus=0.0,
+    ))
+    assert res.wood_start is None
