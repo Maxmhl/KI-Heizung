@@ -78,3 +78,23 @@ def test_dhw_mode_exclusivity_when_both_stores_need_heat():
     res = optimize(inp, OptimizerConfig(wood_enabled=False))
     # A single compressor/hydraulic path cannot serve both loads in one 15-min step.
     assert np.all((res.q_buffer < 1e-6) | (res.q_dhw < 1e-6))
+
+
+def test_optimizer_rejects_mismatched_time_series():
+    import pytest
+    with pytest.raises(ValueError, match="exakt"):
+        optimize(_inp(cop_buffer=[3.5] * (N - 1)), OptimizerConfig(wood_enabled=False))
+
+
+def test_optimizer_rejects_non_finite_measurements():
+    import pytest
+    prices = _prices()
+    prices[3] = float("nan")
+    with pytest.raises(ValueError, match="NaN/Inf"):
+        optimize(_inp(price_ct=prices), OptimizerConfig(wood_enabled=False))
+
+
+def test_optimizer_rejects_invalid_energy_bounds():
+    import pytest
+    with pytest.raises(ValueError, match="Pufferenergie"):
+        optimize(_inp(e_min=160), OptimizerConfig(wood_enabled=False))
