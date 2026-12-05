@@ -311,6 +311,18 @@ automation:
             Puffer oben {{ states('sensor.ki_heizung_puffer_oben') }} °C. Alle Heizkreise offen,
             WP und Heizstab aus.
 
+  - id: ki_heizung_server_alarm
+    alias: "KI-Heizung: Server- und Optimierungsalarm"
+    mode: queued
+    triggers:
+      - trigger: mqtt
+        topic: "heizung/alert"
+    actions:
+      - action: notify.mobile_app_handy
+        data:
+          title: "KI-Heizung: Optimierung gestoppt"
+          message: "{{ trigger.payload_json.message | default('Unbekannter Fehler im KI-Heizungsserver') }}"
+
   - id: ki_heizung_sensorfehler
     alias: "KI-Heizung: Sensorfehler sperrt automatische Wärmeerzeugung"
     mode: single
