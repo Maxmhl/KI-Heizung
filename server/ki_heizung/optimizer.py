@@ -162,7 +162,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     qb, qd, u, s, r, wb, dhw_mode = (ix.add(n, N) for n in ("qb", "qd", "u", "s", "r", "wb", "dhw_mode"))
     E, W = ix.add("E", N + 1), ix.add("W", N + 1)
     slE, slW = ix.add("slE", N + 1), ix.add("slW", N + 1)
-    hiE, inc = ix.add("hiE", N + 1), ix.add("inc", N)
+    hiE, inc, high_level = ix.add("hiE", N + 1), ix.add("inc", N), ix.add("high_level", N + 1)
     imp, exp_, ch, dis = (ix.add(n, N) for n in ("imp", "exp", "ch", "dis"))
     soc, g = ix.add("soc", N + 1), ix.add("g", N)  # g=1: Netzbezug erlaubt, kein Laden
     # Eigenregelung der Batterie: e leer, w Entladen am Limit, f voll, v Laden am Limit
@@ -173,7 +173,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     lo = np.zeros(nv)
     hi = np.full(nv, np.inf)
     integ = np.zeros(nv)
-    for blk in (u, s, r, wb, dhw_mode):
+    for blk in (u, s, r, wb, dhw_mode, high_level):
         hi[blk] = 1
         integ[blk] = 1
     hi[qb] = cfg.wp_max_kw
@@ -295,15 +295,27 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     # Hochtemperatur-Anteil des Puffers: hiE >= E - e_low, inc >= Zuwachs von hiE
     use_tiers = inp.e_low is not None and inp.cop_buffer_high is not None
     if use_tiers:
+        # Exakte Positivteil-Linearisierung: hiE = max(E - e_low, 0).
+        # Nur eine Untergrenze wäre falsch: der Solver könnte hiE beliebig
+        # hochsetzen und damit den kostenpflichtigen Hochtemperatur-Zuwachs umgehen.
+        big_e = max(1.0, inp.e_cap)
         for t in range(N + 1):
-            a = row(); a[hiE.start + t] = 1; a[E.start + t] = -1
-            add(a, -inp.e_low, np.inf)
+            z = high_level.start + t
+            h = hiE.start + t
+            e = E.start + t
+            a = row(); a[h] = 1; a[e] = -1
+            add(a, -inp.e_low, np.inf)  # hiE >= E - e_low
+            a = row(); a[h] = 1; a[z] = -big_e
+            add(a, -np.inf, 0)  # hiE <= M*z
+            a = row(); a[h] = 1; a[e] = -1; a[z] = big_e
+            add(a, -np.inf, big_e - inp.e_low)  # hiE <= E-e_low + M*(1-z)
         for t in range(N):
             a = row(); a[inc.start + t] = 1; a[hiE.start + t + 1] = -1; a[hiE.start + t] = 1
             add(a, 0, np.inf)
     else:
         hi[hiE] = 0
         hi[inc] = 0
+        hi[high_level] = 0
 
     # Strombilanz mit PV und Batterie:
     #   Netzbezug - Einspeisung = WP + Heizstab + Hauslast - PV + Laden - Entladen
