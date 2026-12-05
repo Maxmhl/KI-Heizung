@@ -242,9 +242,10 @@ class Service:
         while True:
             try:
                 await self._plan_once(client)
-            except Exception:  # Planungsfehler dürfen den Dienst nicht beenden
+            except Exception as exc:  # Planungsfehler dürfen den Dienst nicht beenden
                 _LOGGER.exception("Planung fehlgeschlagen – bisherigen Fahrplan sicher invalidieren")
                 self.last_plan = None
+                await self._publish_alert(client, f"Optimierung fehlgeschlagen: {exc}")
                 await self._invalidate_current(client)
             # Zwischen den Neuplanungen jede Minute den aktuellen Schritt nachschieben
             for _ in range(int(step.total_seconds() // 60)):
@@ -258,12 +259,14 @@ class Service:
         snap = snapshot_from_state(self.state, self.cfg)
         if snap is None:
             self.last_plan = None
+            await self._publish_alert(client, "Ungültige oder fehlende Anlagenmesswerte – kein Fahrplan")
             await self._invalidate_current(client)
             return
         age = (datetime.now().astimezone() - snap.now).total_seconds()
         if age > 180 or age < -30:
             _LOGGER.error("HA-Zustand ist veraltet oder liegt in der Zukunft (Alter %.0f s) – kein neuer Plan", age)
             self.last_plan = None
+            await self._publish_alert(client, f"HA-Zustand veraltet oder Zeitabweichung (Alter {age:.0f} s)")
             await self._invalidate_current(client)
             return
         await self._refresh_weather(snap.now)
@@ -319,6 +322,18 @@ class Service:
         step = current_step(self.last_plan, now)
         if step:
             await client.publish(f"{self.prefix}/plan/aktuell", json.dumps(step), qos=1, retain=True)
+
+    async def _publish_alert(self, client: aiomqtt.Client, message: str) -> None:
+        await client.publish(
+            f"{self.prefix}/alert",
+            json.dumps({
+                "time": datetime.now().astimezone().isoformat(),
+                "level": "error",
+                "message": message[:500],
+            }),
+            qos=1,
+            retain=False,
+        )
 
     async def _invalidate_current(self, client: aiomqtt.Client) -> None:
         """Overwrite retained commands so HA immediately falls back on invalid input."""
