@@ -152,7 +152,7 @@ Zwei Betriebsarten des Simulators, umschaltbar über die Zeile `command`:
 
 | `command` | Was passiert |
 | --- | --- |
-| `["live", "mqtt", "--host", "sim-mqtt"]` | Echtzeit: Simulator spielt Anlage und HA, der KI-Server im selben App-Stack plant wie im echten Betrieb. Holt das Live-Wetter von Open-Meteo. |
+| `["live", "mqtt", "--host", "sim-mqtt"]` | Echtzeit: Simulator spielt Anlage und HA, der KI-Server im selben App-Stack plant wie im echten Betrieb. Holt das Live-Wetter von Open-Meteo; ist es nicht erreichbar, nimmt er mit Warnung synthetisches Wetter. |
 | `["live", "mqtt", "--host", "sim-mqtt", "--wetter", "synthetisch"]` | wie oben, aber ohne Internetzugriff fürs Wetter |
 | `["web"]` | schnelle Szenario-Läufe (Winterwoche, Kältewelle …) im Zeitraffer, Auswahl in der Oberfläche |
 
