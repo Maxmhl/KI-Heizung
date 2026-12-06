@@ -98,7 +98,8 @@ def test_example_config_plans_with_pv_forecast_and_battery(legionella_due):
     full, res = plan(snap, TimeOfUseTariff.from_config(CFG["tariff"]), [6.0] * 48, [0.0] * 48,
                      [0.8] * 192, HouseHeatModel(**CFG["house"]), PlannerConfig(**CFG["planner"]),
                      OptimizerConfig(**ocfg))
-    assert time.monotonic() - t0 < 30
+    # Zeitlimit des Solvers 30 s; danach gilt eine Lösung mit <= 5 % Lücke. Plus Modellaufbau.
+    assert time.monotonic() - t0 < 40
     assert res.comfort_shortfall_kwh < 1e-3
     assert res.pv_used_kwh > 0
     assert any(r.startswith("PV:") for r in full["reasons"])
