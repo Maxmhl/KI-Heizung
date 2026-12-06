@@ -17,12 +17,13 @@ from .config import Scenario
 from .controller import SimServer, load_server_config
 from .ha_logic import HaLogic
 from .metrics import Metrics
+from .household import HouseholdAgent
 from .occupants import Draw
 from .plant import Plant
 from .weather import pv_kw_from_ghi
 
 HISTORY_EVERY_MIN = 5
-EVENT_TYPES = ("dusche", "holz_anheizen", "sensorfehler", "server_aus", "aussentemperatur", "fenster_offen")
+EVENT_TYPES = ("dusche", "holz_anheizen", "sensorfehler", "server_aus", "aussentemperatur", "fenster_offen", "thermostat")
 
 
 class Simulation:
@@ -41,6 +42,13 @@ class Simulation:
         self.dt_s = 60.0
         self.plant = Plant(a, scenario.start, scenario.tage + 1, seed=self.seed)
         self.tz = scenario.tz
+        hh = a["bewohner"].get("haushalt") or {}
+        self.static_occupants = self.plant.occupants
+        self.household = HouseholdAgent(hh, self.tz, seed=self.seed,
+                                        circuits=[c.name for c in self.plant.house.circuits])
+        self.household_enabled = bool(hh.get("aktiv", False))
+        if self.household_enabled:
+            self.plant.occupants = self.household
         self.ha = HaLogic(a["ha"], self.tz)
         self.ha.legionellen_letzte = scenario.start - timedelta(days=float(a["ha"].get("legionellen_letzte_tage", 3)))
         self.tariff = TimeOfUseTariff.from_config(a["tarif"])
@@ -104,7 +112,7 @@ class Simulation:
             out.append((t, e))
         return sorted(out, key=lambda x: x[0])
 
-    def event(self, e: dict[str, Any]) -> str:
+    def event(self, e: dict[str, Any], label: str | None = None) -> str:
         """Eingriff jetzt ausführen (Szenario oder Web-API). Liefert eine Beschreibung."""
         now = self.now
         typ = e.get("type") or e.get("typ")
@@ -131,13 +139,48 @@ class Simulation:
             msg = f"Außentemperatur {self.plant.t_offset:+.1f} K (nicht in der Prognose)"
         elif typ == "fenster_offen":
             idx = self._circuit_index(e.get("circuit", 0))
-            self.plant.house.circuits[idx].extra_ua = float(e.get("ua_kw_k", 0.15))
-            self._timed.append((now + timedelta(minutes=float(e.get("dauer_min", 30))), "fenster", idx))
+            ua = float(e.get("ua_kw_k", 0.15))
+            self.plant.house.circuits[idx].extra_ua += ua
+            self._timed.append((now + timedelta(minutes=float(e.get("dauer_min", 30))), "fenster", (idx, ua)))
             msg = f"Fenster offen in {self.plant.house.circuits[idx].name}"
+        elif typ == "thermostat":
+            idx = self._circuit_index(e.get("circuit", 0))
+            self.plant.act.raum_soll[idx] = float(e.get("soll", 24))
+            self._timed.append((now + timedelta(minutes=float(e.get("dauer_min", 120))), "thermostat", idx))
+            msg = f"Thermostat {self.plant.house.circuits[idx].name} auf {self.plant.act.raum_soll[idx]:.1f} °C"
         else:
             raise ValueError(f"Unbekanntes Ereignis {typ!r} (bekannt: {', '.join(EVENT_TYPES)})")
-        self._log(msg, "info")
+        self._log(label or msg, "info")
         return msg
+
+    def set_household(self, on: bool) -> None:
+        """Haushalt-Agent ein- oder ausschalten (aus: fester Wochenplan der Bewohner)."""
+        on = bool(on)
+        if on == self.household_enabled:
+            return
+        self.household_enabled = on
+        self.plant.occupants = self.household if on else self.static_occupants
+        self._log(f"Haushalt-Agent {'eingeschaltet' if on else 'ausgeschaltet'}", "info")
+
+    def _household_tick(self) -> None:
+        now = self.now
+        nxt = now + timedelta(seconds=self.dt_s)
+        hh = self.household
+        for text in hh.starting(now, nxt):
+            self._log(f"Haushalt: {text}", "info")
+        for act in hh.actions(now, nxt):
+            if act.needs_home and hh.persons_home(now) == 0:
+                continue
+            e = dict(act.event)
+            if e.get("type") == "holz_anheizen":
+                cold = e.pop("nur_wenn_kalt", None)
+                t_out = self.plant.weather.at(now)[0] + self.plant.t_offset
+                if (cold is not None and t_out > cold) or hh.persons_home(now) == 0 or self.plant.wood.status != "Aus":
+                    continue
+            try:
+                self.event(e, label=f"Haushalt: {act.text}")
+            except ValueError:
+                continue
 
     def _log(self, text: str, level: str = "info") -> None:
         entry = {"t": self.now.astimezone(self.tz).isoformat(), "text": text, "level": level}
@@ -182,7 +225,11 @@ class Simulation:
             elif kind == "offset":
                 self.plant.t_offset = 0.0
             elif kind == "fenster":
-                self.plant.house.circuits[arg].extra_ua = 0.0
+                idx, ua = arg
+                c = self.plant.house.circuits[idx]
+                c.extra_ua = max(0.0, c.extra_ua - ua)
+            elif kind == "thermostat":
+                self.plant.act.raum_soll[arg] = float(self.anlage["haus"].get("soll", 21.0))
         self._timed = keep
         while self._scheduled and self._scheduled[0][0] <= now:
             _, e = self._scheduled.pop(0)
@@ -192,6 +239,8 @@ class Simulation:
     def step(self) -> None:
         now = self.now
         self._expire()
+        if self.household_enabled:
+            self._household_tick()
         p = self.plant
         sensors = p.sensors()
         wp_running = p.hp.running
@@ -379,6 +428,13 @@ class Simulation:
             "grid_kw": round(r.grid_import_kw - r.grid_export_kw, 2),
             "price_ct": self.tariff.price_at(p.now), "persons_home": r.persons,
             "plan_step": step,
+            "household": {
+                "enabled": self.household_enabled,
+                "persons": self.household.status(p.now) if self.household_enabled else [],
+                "today": (self.household.plan(p.now.astimezone(self.tz).date()).notes
+                          if self.household_enabled else []),
+                "windows_open": [c.name for c in p.house.circuits if c.extra_ua > 0],
+            },
             "safety": {
                 "mode": "notkuehlung" if self.ha.notkuehlung_aktiv else self.ha.modus,
                 "plan_valid": step is not None,

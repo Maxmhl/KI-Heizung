@@ -238,7 +238,11 @@ def _info(r: "SimRunner") -> dict[str, Any]:
             "params": params,
             "speeds": SPEEDS,
             "timezone": a.get("zeitzone", "Europe/Berlin"),
-            "events": ["holz_anheizen", "dusche", "sensorfehler", "server_aus", "aussentemperatur", "fenster_offen"],
+            "events": ["holz_anheizen", "dusche", "sensorfehler", "server_aus", "aussentemperatur", "fenster_offen",
+                       "thermostat"],
+            "household": {"enabled": sim.household_enabled,
+                          "persons": [{"name": p["name"], "role": p.get("rolle", "erwachsen")}
+                                      for p in sim.household.persons]},
             "plant": {
                 "buffers": a["puffer"]["anzahl"], "buffer_volume_l": a["puffer"]["volumen_l"],
                 "buffer_nodes_per_tank": a["puffer"]["knoten_je_puffer"],
@@ -290,6 +294,10 @@ async def h_control(req: web.Request) -> web.Response:
             r.speed = sp
         for path, value in (b.get("params") or {}).items():
             r.sim.set_param(path, value)
+        if "household" in b:
+            if not isinstance(b["household"], bool):
+                raise ValueError("household muss true oder false sein")
+            r.sim.set_household(b["household"])
         action = b.get("action")
         if action == "start":
             r.running = True
