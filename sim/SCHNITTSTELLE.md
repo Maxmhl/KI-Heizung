@@ -36,13 +36,14 @@ Alle Felder optional, kombinierbar:
 ```json
 {"action": "start|pause|stop|reset|step", "minutes": 15,
  "speed": 600, "scenario": "winterwoche", "controller": "ki|fallback",
- "params": {"waermepumpe.guetegrad": 0.5}}
+ "params": {"waermepumpe.guetegrad": 0.5}, "household": true}
 ```
 
 * `speed`: Simulationssekunden je echter Sekunde, `0` = so schnell wie möglich.
 * `scenario` oder `controller` setzen die Simulation zurück (pausiert).
 * `step` rechnet `minutes` Simulationsminuten (Standard 1, höchstens 1440).
 * `params`: Anlagenparameter aus `anlage.yaml` per Pfad, Listen mit Index (`haus.heizkreise.0.ua_kw_k`).
+* `household`: Haushalt-Agent ein/aus (true/false).
 * Im Live-Betrieb sind `speed` und `scenario` gesperrt.
 
 ### POST /api/event
@@ -54,7 +55,8 @@ Alle Felder optional, kombinierbar:
 | `sensorfehler` | `sensor` (Entity ohne `sensor.`), `dauer_min` (60), `wert` (null = nicht verfügbar) | Fühler fällt aus oder liefert `wert` |
 | `server_aus` | `dauer_min` | KI-Server plant und sendet nicht; HA nutzt den letzten Schritt bis `valid_until`, dann Fallback |
 | `aussentemperatur` | `offset_k` (-8), `dauer_h` (24) | Wetter weicht ab, die Prognose weiß nichts davon |
-| `fenster_offen` | `circuit` (Index oder `hk1`), `dauer_min` (30), `ua_kw_k` (0,15) | zusätzliche Lüftungsverluste |
+| `fenster_offen` | `circuit` (Index oder `hk1`), `dauer_min` (30), `ua_kw_k` (0,15) | zusätzliche Lüftungsverluste (mehrere Fenster addieren sich) |
+| `thermostat` | `circuit`, `soll` (24), `dauer_min` (120) | Raumsollwert vorübergehend ändern |
 
 Dieselben Ereignisse gehen auch zeitgesteuert im Szenario (`ereignisse: [{tag, uhrzeit, typ, …}]`).
 
@@ -73,6 +75,7 @@ circuits: [{id, name, pump, flow, ret, mixer (Mischer-Soll °C), p_th, m_kg_s,
             rooms: [{id, name, t, t_mass, target, valve 0..1, thermostat, window_open,
                      radiators: [{id, type: fussboden|heizkoerper, p_th, p_nenn}]}]}]
 pv: {p}, battery: {soc, p (+laden)}
+household: {enabled, persons[{name, role, home, activity}], today[Notizen], windows_open[Heizkreise]}
 plan_step: gültiger Schritt aus heizung/plan/aktuell oder null
 safety: {mode: ki|fallback|notkuehlung|extern, plan_valid, locks{holz, uebertemperatur, sensoren_ok, ich_heize_an},
          server_online, faults[]}

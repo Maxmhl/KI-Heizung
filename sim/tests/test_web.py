@@ -71,3 +71,20 @@ def test_ki_plans_are_exported():
     sim.run(until=sim.start + timedelta(minutes=10))
     z = zipfile.ZipFile(io.BytesIO(export_sim(sim)))
     assert z.read("plaene.jsonl").decode().count("\n") >= 1
+
+
+def test_household_toggle_via_api():
+    async def run():
+        runner = SimRunner("schnelltest", "fallback", speed=0)
+        async with TestClient(TestServer(make_app(runner))) as c:
+            info = await (await c.get("/api/info")).json()
+            assert len(info["household"]["persons"]) == 5
+            snap = await (await c.post("/api/control", json={"household": False})).json()
+            assert snap["household"]["enabled"] is False
+            snap = await (await c.post("/api/control", json={"household": True, "action": "step", "minutes": 420})).json()
+            assert snap["household"]["enabled"] and len(snap["household"]["persons"]) == 5
+            assert any(e["text"].startswith("Haushalt:") for e in snap["log"])
+            assert (await c.post("/api/control", json={"household": "ja"})).status == 400
+        runner.stop()
+
+    asyncio.run(run())

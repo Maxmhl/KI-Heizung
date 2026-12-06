@@ -180,6 +180,17 @@ function render(s) {
   $('subtitle').textContent = `Szenario ${scen ? scen.name : s.scenario || '–'} · Regler ${s.controller === 'fallback' ? 'Fallback' : 'KI-Server'}`
     + (isNum(s.persons_home) ? ` · ${s.persons_home} ${s.persons_home === 1 ? 'Person' : 'Personen'} zu Hause` : '');
 
+  const hh = s.household || {};
+  const hb = $('btnHousehold');
+  hb.textContent = 'Haushalt-Agent ' + (hh.enabled ? 'an' : 'aus');
+  hb.setAttribute('aria-pressed', String(!!hh.enabled));
+  hb.classList.toggle('primary', !!hh.enabled);
+  $('household').textContent = hh.enabled
+    ? (hh.persons || []).map((p) => `${p.name}: ${p.activity}`).join(' · ')
+      + ((hh.windows_open || []).length ? ` · Fenster offen: ${hh.windows_open.join(', ')}` : '')
+      + ((hh.today || []).length ? ` · Heute: ${hh.today.join('; ')}` : '')
+    : '';
+
   renderSchema(s);
   renderRooms(s);
   renderKpi(s.kpi);
@@ -461,6 +472,10 @@ function initControls() {
   $('btnRun').onclick = () => control({ action: state.snap?.running ? 'pause' : 'start' }, state.snap?.running ? 'Pause' : 'Start');
   $('btnStep').onclick = () => control({ action: 'step' });
   $('btnExport').href = API + '/api/export';
+  $('btnHousehold').onclick = () => {
+    const on = !state.snap?.household?.enabled;
+    control({ household: on }, on ? 'Haushalt-Agent an' : 'Haushalt-Agent aus');
+  };
   $('btnReset').onclick = () => { if (confirm('Simulation auf den Anfang des Szenarios zurücksetzen?')) control({ action: 'reset' }, 'Zurückgesetzt'); };
   $('scenario').onchange = (e) => control({ scenario: e.target.value }, 'Szenario gewählt: ' + e.target.selectedOptions[0].text);
   $('controller').onchange = (e) => control({ controller: e.target.value });
