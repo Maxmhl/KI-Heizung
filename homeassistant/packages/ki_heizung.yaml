@@ -40,8 +40,11 @@ input_boolean:
   ki_heizung_aktiv:
     name: "KI-Heizung aktiv"
     icon: mdi:brain
+  # Beobachtermodus: Die KI liest alles mit, lernt (Gebäude, Grundlast, Warmwasser) und rechnet
+  # Pläne, schaltet aber nichts. Die Anlage läuft mit dem Regel-Fallback (Heizkurve + Puffer).
+  # Starten per Skript "KI-Heizung: Beobachten starten" (mit Enddatum), endet automatisch.
   ki_heizung_schattenmodus:
-    name: "KI-Heizung Schattenmodus (nur beobachten)"
+    name: "KI-Heizung Beobachtermodus (KI lernt, Regel steuert)"
     initial: true
     icon: mdi:eye
   ki_heizung_lernzyklen:
@@ -61,6 +64,10 @@ input_boolean:
   ki_heizung_ww_kommando:
     name: "KI-Heizung: WW-Freigabe befohlen"
     icon: mdi:water-boiler
+  # Merker: Die WP hat im laufenden WW-Block des Plans schon geladen (nur ein Anstoß je Block)
+  ki_heizung_ww_angestossen:
+    name: "KI-Heizung: WW-Ladung im Block erfolgt"
+    icon: mdi:water-boiler-auto
 
 input_number:
   ki_heizung_ventil_stillstand_min:
@@ -105,6 +112,57 @@ input_number:
     step: 1
     initial: 8
     unit_of_measurement: "°C"
+  # Eigenregelung der Newntide (Werte am Bedienteil/Handbuch prüfen!). Damit hält HA die WP
+  # im Plan-Block am Laufen, statt dass sie wegen ihrer Hysterese gar nicht startet oder taktet.
+  ki_heizung_wp_hysterese:
+    name: "WP Heiz-Hysterese (Start bei Rücklauf < Soll - x)"
+    min: 1
+    max: 10
+    step: 0.5
+    initial: 5
+    unit_of_measurement: "K"
+  ki_heizung_wp_stopp_abstand:
+    name: "WP stoppt bei Rücklauf >= Soll - x"
+    min: 0
+    max: 5
+    step: 0.5
+    initial: 2
+    unit_of_measurement: "K"
+  ki_heizung_wp_kw_je_k:
+    name: "WP Wärmeleistung je K Spreizung (eine Einheit)"
+    min: 1
+    max: 10
+    step: 0.1
+    initial: 3.2
+    unit_of_measurement: "kW/K"
+  ki_heizung_wp_ww_hysterese:
+    name: "WP WW-Hysterese (Laden bei WW < Soll - x)"
+    min: 1
+    max: 10
+    step: 0.5
+    initial: 5
+    unit_of_measurement: "K"
+  ki_heizung_ww_anstoss_min:
+    name: "WW-Anstoß: aufgeben nach"
+    min: 2
+    max: 60
+    step: 1
+    initial: 10
+    unit_of_measurement: "min"
+  ki_heizung_ww_soll_max:
+    name: "WW-Soll höchstens (Anstoß)"
+    min: 50
+    max: 65
+    step: 1
+    initial: 60
+    unit_of_measurement: "°C"
+  ki_heizung_beobachten_wochen:
+    name: "Beobachtermodus Dauer"
+    min: 1
+    max: 12
+    step: 1
+    initial: 4
+    unit_of_measurement: "Wochen"
   ki_heizung_wp_vorlauf_max:
     name: "WP Vorlauf max."
     min: 35
@@ -144,6 +202,10 @@ input_text:
     icon: mdi:weather-sunny
 
 input_datetime:
+  ki_heizung_beobachten_bis:
+    name: "KI-Heizung beobachtet bis"
+    has_date: true
+    has_time: true
   ki_heizung_legionellen_letzte:
     name: "Letzter Legionellenschutz (WW >= 60 °C)"
     has_date: true
@@ -246,7 +308,7 @@ template:
         unique_id: ki_heizung_modus
         state: >
           {% if is_state('input_boolean.ki_heizung_aktiv', 'off') %}aus
-          {% elif is_state('input_boolean.ki_heizung_schattenmodus', 'on') %}schatten
+          {% elif is_state('input_boolean.ki_heizung_schattenmodus', 'on') %}beobachten
           {% elif is_state('binary_sensor.ki_heizung_plan_gueltig', 'on') %}ki
           {% else %}fallback{% endif %}
 
@@ -499,6 +561,27 @@ automation:
         data:
           timestamp: "{{ now().timestamp() }}"
 
+  # ---------------------------------------------------------- Beobachtermodus
+  - id: ki_heizung_beobachten_ende
+    alias: "KI-Heizung: Beobachtermodus beenden"
+    triggers:
+      - trigger: time
+        at: input_datetime.ki_heizung_beobachten_bis
+    conditions:
+      - condition: state
+        entity_id: input_boolean.ki_heizung_schattenmodus
+        state: "on"
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.ki_heizung_schattenmodus
+      - action: notify.mobile_app_handy
+        data:
+          title: "KI-Heizung"
+          message: >
+            Beobachtermodus beendet. Ab jetzt steuert die KI
+            {%- if is_state('input_boolean.ki_heizung_aktiv', 'off') %} (sobald "KI-Heizung aktiv" an ist){% endif %}.
+
   # ---------------------------------------------------------------- Ausführung
   - id: ki_heizung_ausfuehren
     alias: "KI-Heizung: Plan oder Fallback ausführen"
@@ -510,9 +593,6 @@ automation:
       - condition: state
         entity_id: input_boolean.ki_heizung_aktiv
         state: "on"
-      - condition: state
-        entity_id: input_boolean.ki_heizung_schattenmodus
-        state: "off"
     variables:
       gesperrt: >
         {{ is_state('binary_sensor.ki_heizung_holz_sperre', 'on')
@@ -524,11 +604,14 @@ automation:
       heizen: "{{ states('sensor.aussentemperatur') | float(5) < 16 }}"
     actions:
       - choose:
-          # 1) Gültiger KI-Plan
+          # 1) Gültiger KI-Plan (im Beobachtermodus nie: dann steuert der Fallback)
           - conditions:
               - condition: state
                 entity_id: binary_sensor.ki_heizung_plan_gueltig
                 state: "on"
+              - condition: state
+                entity_id: input_boolean.ki_heizung_schattenmodus
+                state: "off"
             sequence:
               - variables:
                   plan_wp: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'wp_enable') == true }}"
@@ -542,11 +625,54 @@ automation:
                        and (now() - states.binary_sensor.wp_laeuft.last_changed).total_seconds()
                            >= states('input_number.ki_heizung_ventil_stillstand_min') | float(15) * 60 }}
                   # Steht ein Wechsel an, bleibt die Freigabe aus, bis umgeschaltet ist
-                  plan_wp_sicher: "{{ plan_wp and not gesperrt and not (stopp_noetig and ww_wechsel) }}"
                   plan_stab: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'heater_rod') == true }}"
-                  soll: >
+                  wp_laeuft: "{{ is_state('binary_sensor.wp_laeuft', 'on') }}"
+                  # switch.wp_warmwasser = Register 912 Bit 2 = WP lädt gerade Warmwasser
+                  ww_laedt: "{{ is_state('switch.wp_warmwasser', 'on') }}"
+                  ww_block: "{{ plan_ww and plan_wp and not gesperrt }}"
+                  # Anstoß läuft schon so lange, ohne dass die WP lädt: ihr Fühler ist warm (z. B. oben
+                  # heiß, unten kalt nach dem Duschen). Dann gilt der WW-Block als erledigt.
+                  anstoss_ohne_laden: >
+                    {{ ww_block and not ww_laedt
+                       and states('number.wp_ww_soll') | float(0) > state_attr('sensor.ki_heizung_plan_aktuell', 'dhw_wp_target') | float(52) + 0.5
+                       and (now() - states.number.wp_ww_soll.last_changed).total_seconds()
+                           >= states('input_number.ki_heizung_ww_anstoss_min') | float(10) * 60 }}
+                  ww_angestossen: >
+                    {{ ww_block and (ww_laedt or anstoss_ohne_laden
+                                     or is_state('input_boolean.ki_heizung_ww_angestossen', 'on')) }}
+                  # WW-Block, Speicher schon geladen: die WP soll nicht ungeplant den Puffer heizen
+                  ww_fertig: "{{ plan_ww and ww_angestossen and not ww_laedt }}"
+                  ww_ziel: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'dhw_wp_target') | float(52) }}"
+                  ww_oben: "{{ states('sensor.warmwasser_oben') | float(none) }}"
+                  ww_unten: "{{ states('sensor.warmwasser_unten') | float(none) }}"
+                  # WW-Soll: Die WP lädt erst, wenn ihr Fühler unter Soll - Hysterese liegt. Will der
+                  # Plan laden und ist wirklich Platz im Speicher, hebt HA den Soll einmal je Block kurz
+                  # über oben + Hysterese, bis die WP lädt; danach gilt der Plan-Soll, bis zu dem sie lädt.
+                  ww_soll: >
+                    {% if ww_block and not ww_angestossen and ww_oben is number and ww_unten is number
+                          and (ww_oben + ww_unten) / 2 < ww_ziel - 1 %}
+                      {{ [[ww_ziel, ww_oben + states('input_number.ki_heizung_wp_ww_hysterese') | float(5) + 1] | max,
+                          [ww_ziel, states('input_number.ki_heizung_ww_soll_max') | float(60)] | max] | min | round(1) }}
+                    {% else %}{{ ww_ziel }}{% endif %}
+                  plan_soll: >
                     {{ [state_attr('sensor.ki_heizung_plan_aktuell', 'wp_flow_setpoint') | float(bedarf),
                         vorlauf_max] | min }}
+                  unten: "{{ states('sensor.ki_heizung_puffer_unten') | float(none) }}"
+                  # Heiz-Soll: Die WP startet erst bei Rücklauf < Soll - Hysterese und stoppt bei
+                  # Rücklauf >= Soll - Stoppabstand. Im Plan-Block zum Anlaufen über unten + Hysterese,
+                  # im Lauf so weit über unten, dass sie etwa die geplante Leistung bringt und nicht stoppt.
+                  soll: >
+                    {% if plan_wp and not plan_ww and not gesperrt and unten is number %}
+                      {% if wp_laeuft %}
+                        {% set abstand = [states('input_number.ki_heizung_wp_stopp_abstand') | float(2) + 1,
+                             state_attr('sensor.ki_heizung_plan_aktuell', 'wp_power_kw') | float(0)
+                             / ([states('input_number.ki_heizung_wp_kw_je_k') | float(3.2), 0.1] | max)] | max %}
+                      {% else %}
+                        {% set abstand = states('input_number.ki_heizung_wp_hysterese') | float(5) + 1 %}
+                      {% endif %}
+                      {{ [vorlauf_max, [plan_soll, unten + abstand] | max] | min | round(1) }}
+                    {% else %}{{ plan_soll }}{% endif %}
+                  plan_wp_sicher: "{{ plan_wp and not gesperrt and not ww_fertig and not (stopp_noetig and ww_wechsel) }}"
               - if:   # nur schalten, wenn sich etwas ändert (Impuls-Coils nicht jede Minute senden)
                   - condition: template
                     value_template: "{{ is_state('switch.wp_freigabe', 'on') != plan_wp_sicher }}"
@@ -577,17 +703,25 @@ automation:
                       entity_id: input_boolean.ki_heizung_ww_kommando
               - if:
                   - condition: template
-                    value_template: >
-                      {{ (states('number.wp_ww_soll') | float(0)
-                          - state_attr('sensor.ki_heizung_plan_aktuell', 'dhw_wp_target') | float(52)) | abs >= 1 }}
+                    value_template: "{{ is_state('input_boolean.ki_heizung_ww_angestossen', 'on') != ww_angestossen }}"
+                then:
+                  - action: "input_boolean.turn_{{ 'on' if ww_angestossen else 'off' }}"
+                    target:
+                      entity_id: input_boolean.ki_heizung_ww_angestossen
+              - if:
+                  - condition: template
+                    value_template: "{{ (states('number.wp_ww_soll') | float(0) - ww_soll | float) | abs >= 1 }}"
                 then:
                   - action: number.set_value
                     target:
                       entity_id: number.wp_ww_soll
                     data:
-                      value: "{{ state_attr('sensor.ki_heizung_plan_aktuell', 'dhw_wp_target') | float(52) }}"
+                      value: "{{ ww_soll }}"
+              # Heizstab nur, solange oben im Speicher das Ziel noch nicht erreicht ist (er sitzt oben)
               - action: "switch.turn_{{ 'on' if (plan_stab and not gesperrt
-                          and oben < states('input_number.ki_heizung_heizstab_max') | float(80)) else 'off' }}"
+                          and oben < states('input_number.ki_heizung_heizstab_max') | float(80)
+                          and (ww_oben is not number
+                               or ww_oben < state_attr('sensor.ki_heizung_plan_aktuell', 'dhw_target') | float(52))) else 'off' }}"
                 target:
                   entity_id: switch.heizstab
               - action: "switch.turn_{{ 'on' if heizen else 'off' }}"
@@ -595,6 +729,14 @@ automation:
                   entity_id: [switch.heizkreis1_pumpe, switch.heizkreis2_pumpe, switch.heizkreis3_pumpe]
         # 2) Fallback: Heizkurve + Puffer mit Hysterese, kein Heizstab
         default:
+          - if:
+              - condition: state
+                entity_id: input_boolean.ki_heizung_ww_angestossen
+                state: "on"
+            then:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.ki_heizung_ww_angestossen
           - variables:
               wp_soll: >
                 {% if gesperrt %}false
@@ -767,3 +909,36 @@ automation:
               'wp_leistung_kw': states(ent('wp_leistung', 'sensor.wp_verdichterleistung_gesamt')) | float(none),
               'batterie_soc': states(ent('batterie_soc')) | float(none) if ent('batterie_soc') else none
             } | to_json }}
+
+script:
+  ki_heizung_beobachten_starten:
+    alias: "KI-Heizung: Beobachten starten"
+    icon: mdi:eye
+    description: >
+      KI lernt und plant nur, die Regel steuert die Anlage. Endet nach der eingestellten
+      Dauer ("Beobachtermodus Dauer") automatisch.
+    fields:
+      wochen:
+        description: "Dauer in Wochen (leer = Wert aus 'Beobachtermodus Dauer')"
+        example: 4
+    sequence:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.ki_heizung_beobachten_bis
+        data:
+          timestamp: >
+            {{ (now() + timedelta(weeks=(wochen | default(states('input_number.ki_heizung_beobachten_wochen'), true))
+                | float(4))).timestamp() }}
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.ki_heizung_schattenmodus
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.ki_heizung_aktiv
+  ki_heizung_beobachten_beenden:
+    alias: "KI-Heizung: Beobachten beenden (KI steuert)"
+    icon: mdi:brain
+    sequence:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.ki_heizung_schattenmodus

@@ -85,3 +85,62 @@ def test_discovery_covers_package_placeholders():
     values = entity_values(sim)
     for _, cfg in discovery(sim, "heizung"):
         assert cfg["default_entity_id"].split(".", 1)[1] in values
+
+
+def _step(**kw):
+    s = {"valid_until": "2099-01-01T00:00:00+00:00", "version": 2, "wp_enable": True, "wp_mode": "warmwasser",
+         "wp_flow_setpoint": 40.0, "dhw_wp_target": 52.0, "heater_rod": False, "wp_power_kw": 10.0}
+    s.update(kw)
+    return s
+
+
+def test_dhw_kick_over_heat_pump_hysteresis_once_per_block():
+    sim = Simulation(load_scenario("schnelltest"), "fallback")
+    ha = sim.ha
+    s = {"warmwasser_oben": 52.0, "warmwasser_unten": 40.0}
+    # Plan will laden, Speicher hat Platz: Soll über oben + Hysterese, damit die WP anläuft
+    assert ha.ww_soll(_step(), s, True, False) == 58.0
+    # Sobald sie lädt, gilt der Plan-Soll; danach kein zweiter Anstoß im selben Block
+    assert ha.ww_soll(_step(), s, True, True) == 52.0
+    assert ha.ww_soll(_step(), s, True, False) == 52.0
+    # Neuer Block: wieder anstoßen; Speicher praktisch voll: nicht anstoßen
+    assert ha.ww_soll(_step(), s, False, False) == 52.0
+    assert ha.ww_soll(_step(), s, True, False) == 58.0
+    ha.ww_angestossen = False
+    assert ha.ww_soll(_step(), {"warmwasser_oben": 52.0, "warmwasser_unten": 51.5}, True, False) == 52.0
+
+
+def test_heating_setpoint_keeps_heat_pump_running_in_plan_block():
+    sim = Simulation(load_scenario("schnelltest"), "fallback")
+    d = {"unten": 38.0}
+    step = _step(wp_mode="puffer")
+    assert sim.ha.heiz_soll(step, d, True, False) == 44.0  # Anlauf: unten + Hysterese + 1
+    assert sim.ha.heiz_soll(step, d, True, True) == 41.1  # Lauf: unten + 10 kW / 3,2 kW/K
+    assert sim.ha.heiz_soll(step, d, False, False) == 40.0  # kein Heizblock: Plan-Soll
+
+
+def test_observer_mode_learns_but_fallback_controls():
+    sim = Simulation(load_scenario("schnelltest"), "ki")
+    sim.set_observe(True)
+    for _ in range(90):
+        sim.step()
+    assert sim.ha.modus == "beobachten"
+    assert sim.server.last_plan is not None  # KI rechnet weiter Pläne
+    assert sim.snapshot()["observe"] is True
+    # Regel-Fallback steuert: WW-Freigabe an, Vorlaufsoll aus der Heizkurve, kein Heizstab
+    assert sim.plant.act.wp_warmwasser is True and sim.plant.act.heizstab is False
+    sim.set_observe(False)
+    sim.step()
+    assert sim.ha.modus in ("ki", "fallback")
+
+
+def test_dhw_kick_gives_up_when_heat_pump_does_not_charge():
+    from datetime import datetime, timezone
+    sim = Simulation(load_scenario("schnelltest"), "fallback")
+    ha, t0 = sim.ha, datetime(2026, 1, 14, 6, 0, tzinfo=timezone.utc)
+    s = {"warmwasser_oben": 52.0, "warmwasser_unten": 40.0}
+    assert ha.ww_soll(_step(), s, True, False, t0) == 58.0
+    assert ha.ww_soll(_step(), s, True, False, t0 + timedelta(minutes=5)) == 58.0
+    # WP lädt nach 10 min immer noch nicht: Block gilt als erledigt, kein Dauer-Anstoß
+    assert ha.ww_soll(_step(), s, True, False, t0 + timedelta(minutes=10)) == 52.0
+    assert ha.ww_angestossen is True

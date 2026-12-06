@@ -39,6 +39,8 @@ class HaLogic:
     events: list[str] = field(default_factory=list)
     modus: str = "fallback"
     _ww_oben_prev: float | None = None
+    ww_angestossen: bool = False  # WP hat im laufenden WW-Block schon geladen (oder will nicht)
+    ww_anstoss_seit: datetime | None = None
 
     # ------------------------------------------------------------------ Sensoren
     def derived(self, s: dict[str, Any]) -> dict[str, Any]:
@@ -81,7 +83,7 @@ class HaLogic:
                 and _is_num(step.get("dhw_wp_target")) and step.get("heater_rod") in (True, False))
 
     def tick(self, now: datetime, s: dict[str, Any], act: Actuators, step: dict[str, Any] | None,
-             s9_status: str, wp_laeuft: bool) -> None:
+             s9_status: str, wp_laeuft: bool, wp_ww_laedt: bool = False) -> None:
         """Eine Minute HA: alle Automationen in der Reihenfolge des Pakets."""
         c = self.cfg
         if wp_laeuft != self.wp_laeuft or self.wp_laeuft_seit is None:
@@ -135,24 +137,34 @@ class HaLogic:
             self.modus = "aus"
             return
         if self.schattenmodus:
-            self.modus = "schatten"
-            return
-        self.modus = "ki" if gueltig else "fallback"
+            # Beobachtermodus: KI lernt und plant mit, es steuert aber der Regel-Fallback
+            gueltig = False
+        self.modus = "beobachten" if self.schattenmodus else "ki" if gueltig else "fallback"
         gesperrt = holz or d["uebertemperatur"] or not d["sensoren_ok"]
         vmax = c.get("wp_vorlauf_max", 55)
         bedarf = d["bedarf"]
         if gueltig:
             assert step is not None
             plan_wp = step["wp_enable"] is True
-            act.wp_freigabe = plan_wp and not gesperrt
-            soll = min(float(step["wp_flow_setpoint"]), vmax)
+            plan_ww = step["wp_mode"] == "warmwasser"
+            ww_soll = self.ww_soll(step, s, plan_ww and plan_wp and not gesperrt, wp_ww_laedt, now)
+            # WW-Block, Speicher schon geladen: die WP soll nicht ungeplant den Puffer heizen
+            ww_fertig = plan_ww and self.ww_angestossen and not wp_ww_laedt
+            act.wp_freigabe = plan_wp and not gesperrt and not ww_fertig
+            soll = self.heiz_soll(step, d, plan_wp and not plan_ww and not gesperrt, wp_laeuft)
             if abs(act.wp_vorlauf_soll - soll) >= 1:
                 act.wp_vorlauf_soll = soll
-            act.wp_warmwasser = step["wp_mode"] == "warmwasser"
-            if abs(act.wp_ww_soll - float(step["dhw_wp_target"])) >= 1:
-                act.wp_ww_soll = float(step["dhw_wp_target"])
-            act.heizstab = bool(step["heater_rod"]) and not gesperrt and oben < c.get("heizstab_max", 80)
+            act.wp_warmwasser = plan_ww
+            if abs(act.wp_ww_soll - ww_soll) >= 1:
+                act.wp_ww_soll = ww_soll
+            # Heizstab nur, solange oben im Speicher das Ziel noch nicht erreicht ist (er sitzt oben)
+            ww_oben = s.get("warmwasser_oben")
+            ww_ziel = float(step.get("dhw_target", 52)) if _is_num(step.get("dhw_target")) else 52.0
+            act.heizstab = (bool(step["heater_rod"]) and not gesperrt and oben < c.get("heizstab_max", 80)
+                            and (not _is_num(ww_oben) or ww_oben < ww_ziel))
         else:
+            self.ww_angestossen = False
+            self.ww_anstoss_seit = None
             if gesperrt:
                 wp_soll = False
             elif oben < bedarf:
@@ -168,6 +180,59 @@ class HaLogic:
             if not act.wp_warmwasser and d["sensoren_ok"]:
                 act.wp_warmwasser = True
         act.pumpen = [bool(d["heizen"])] * len(act.pumpen)
+
+    def heiz_soll(self, step: dict[str, Any], d: dict[str, Any], heiz_block: bool, wp_laeuft: bool) -> float:
+        """Heiz-Vorlaufsoll der WP (HR 6402), so dass sie im Plan-Block läuft statt selbst zu takten.
+
+        Die WP startet erst bei Rücklauf (Puffer unten) < Soll - Hysterese und stoppt bei
+        Rücklauf >= Soll - Stoppabstand. Steht der Puffer unten schon nahe am Plan-Soll, würde
+        sie gar nicht anlaufen oder sich im Block mehrmals selbst ab- und wieder einschalten.
+        Darum: zum Anlaufen Soll über unten + Hysterese, im Lauf so weit über unten, dass sie
+        etwa die geplante Leistung bringt (Spreizung = Leistung / (kW je K)) und nicht stoppt.
+        """
+        c = self.cfg
+        vmax = c.get("wp_vorlauf_max", 55)
+        plan = min(float(step["wp_flow_setpoint"]), vmax)
+        unten = d.get("unten")
+        if not heiz_block or not _is_num(unten):
+            return plan
+        if wp_laeuft:
+            p_kw = step.get("wp_power_kw") if _is_num(step.get("wp_power_kw")) else 0.0
+            abstand = max(c.get("wp_stopp_abstand", 2) + 1, p_kw / c.get("wp_kw_je_k", 3.2))
+        else:
+            abstand = c.get("wp_hysterese", 5) + 1
+        return round(min(vmax, max(plan, unten + abstand)), 1)
+
+    def ww_soll(self, step: dict[str, Any], s: dict[str, Any], ww_block: bool, wp_ww_laedt: bool,
+                now: datetime | None = None) -> float:
+        """WW-Soll der WP (HR 6403) mit Anstoß über die WW-Hysterese der WP.
+
+        Die WP lädt erst, wenn ihr eigener Fühler unter Soll - Hysterese liegt. Will der Plan
+        laden und ist im Speicher wirklich Platz, hebt HA den Soll kurz über oben + Hysterese,
+        bis die WP lädt; danach gilt wieder der Plan-Soll, bis zu dem sie dann weiterlädt.
+        Je WW-Block nur ein Anstoß, damit die WP nicht taktet. Lädt sie trotz Anstoß nach
+        ``ww_anstoss_min`` nicht (ihr Fühler ist warm, z. B. oben heiß und unten kalt nach dem
+        Duschen), gilt der Block als erledigt: dann soll sie auch nicht den Puffer heizen.
+        """
+        c = self.cfg
+        target = float(step["dhw_wp_target"])
+        if not ww_block:
+            self.ww_angestossen = False
+            self.ww_anstoss_seit = None
+            return target
+        if wp_ww_laedt:
+            self.ww_angestossen = True
+        elif (now is not None and self.ww_anstoss_seit is not None
+              and now - self.ww_anstoss_seit >= timedelta(minutes=c.get("ww_anstoss_min", 10))):
+            self.ww_angestossen = True
+        oben, unten = s.get("warmwasser_oben"), s.get("warmwasser_unten")
+        if self.ww_angestossen or not (_is_num(oben) and _is_num(unten)) or (oben + unten) / 2 >= target - 1:
+            self.ww_anstoss_seit = None
+            return target
+        kick = oben + c.get("wp_ww_hysterese", 5) + 1
+        if self.ww_anstoss_seit is None and now is not None:
+            self.ww_anstoss_seit = now
+        return round(min(max(target, kick), max(target, c.get("ww_soll_max", 60))), 1)
 
     # ------------------------------------------------------------------ heizung/state
     def state_message(self, now: datetime, s: dict[str, Any], act: Actuators, s9_status: str,

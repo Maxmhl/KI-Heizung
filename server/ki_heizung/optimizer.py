@@ -44,14 +44,20 @@ class OptimizerConfig:
     step_h: float = 0.25
     wp_max_kw: float = 32.0  # 2 x 16 kW Kaskade (thermisch)
     wp_min_kw: float = 5.0  # kleinste stabile Leistung der Kaskade
+    # Leistung sinkt mit der Außentemperatur (Datenblatt Newntide R290 prüfen!):
+    # wp_max_kw gilt bei A7, je K darunter wp_capacity_slope weniger, höchstens bis wp_capacity_min.
+    wp_capacity_slope: float = 0.018
+    wp_capacity_min: float = 0.45
+    dhw_max_share: float = 0.5  # Warmwasser lädt nur der Master
     wp_min_run_steps: int = 2
     wp_min_off_steps: int = 1  # Verdichter-Mindeststillstand nach Herstellerangabe
     # Effizienz und Kosten gleich wichtig: 1 kWh Strom zählt so viel wie sein mittlerer
     # Preis (~21 ct). Jede kWh kostet also (21 + Preis) Punkte.
     energy_weight: float = 21.0  # Punkte je kWh Strom
     cost_weight: float = 1.0  # Punkte je ct
-    start_penalty: float = 10.0  # Punkte je Kompressorstart
+    start_penalty: float = 100.0  # Punkte je Kompressorstart (Verschleiß, Anlaufverluste)
     rod_kw: float = 0.0  # 0 = kein Heizstab im Optimierer
+    rod_penalty_per_kwh: float = 0.0  # Zusatzpunkte je kWh Heizstab: nur Reserve, wenn die WP nicht kann
     rod_target: str = "buffer"  # "buffer" oder "dhw"
     buffer_loss_per_h: float = 0.003  # Anteil je Stunde
     dhw_loss_per_h: float = 0.01
@@ -64,6 +70,7 @@ class OptimizerConfig:
     wood_lead_h: float = 1.0  # frühester Start ab jetzt
     wood_hours: tuple[int, int] = (7, 21)  # erlaubte Anheiz-Stunden (lokal)
     comfort_penalty_per_kwh: float = 5000.0
+    legionella_penalty_per_kwh: float = 100.0  # Punkte je kWh, die zum 60-°C-Ziel fehlen
     # PV und Hausbatterie (nur wenn eine PV-Prognose übergeben wird)
     feed_in_ct: float = 8.0  # Einspeisevergütung = Wert einer kWh PV-Überschuss
     battery_kwh: float = 0.0
@@ -114,6 +121,8 @@ class OptimizerInput:
     pv_kw: list[float] | None = None  # PV-Prognose je Schritt; None = ohne PV-Bilanz
     base_load_kw: list[float] | None = None  # Hausverbrauch ohne WP/Heizstab
     battery_soc_kwh: float = 0.0
+    t_out: list[float] | None = None  # Außentemperatur je Schritt (Leistungsgrenze der WP)
+    e_min_at: list[float] | None = None  # Puffer-Untergrenze je Zustand 0..N (z. B. Heizkurve bei Frost)
 
 
 @dataclass
@@ -189,6 +198,8 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     qb, qd, u, s, r, wb, dhw_mode = (ix.add(n, N) for n in ("qb", "qd", "u", "s", "r", "wb", "dhw_mode"))
     dm = ix.add("dm", N)  # |Ventilwechsel| je Schritt (stetig), für Wechselkosten
     one = ix.add("one", 1)  # fest 1: hebt die Zielfunktion ins Positive (sinnvolle relative Lücke)
+    ev = ix.add("ev", 1)
+    slL = ix.add("slL", 1)  # Legionellen-Ziel verfehlt (kWh), nicht Teil der Komfortprüfung  # Puffer-Endenergie, die noch einen Wert hat (künftiger Heizbedarf)
     E, W = ix.add("E", N + 1), ix.add("W", N + 1)
     slE, slW = ix.add("slE", N + 1), ix.add("slW", N + 1)
     # Nicht gedeckter Bedarf (Speicher leer und WP gesperrt): hält das Problem lösbar
@@ -217,8 +228,9 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     for blk in (u, s, r):
         integ[blk.start + exact:blk.stop] = 0
     integ[high_level.start + exact + 1:high_level.stop] = 0
-    hi[qb] = cfg.wp_max_kw
-    hi[qd] = cfg.wp_max_kw if has_dhw else 0.0
+    wp_cap = wp_capacity_kw(inp.t_out, N, cfg)
+    hi[qb] = wp_cap
+    hi[qd] = wp_cap * cfg.dhw_max_share if has_dhw else 0.0
     hi[dhw_mode] = 1.0 if has_dhw else 0.0
 
     # Zustandsgrenzen (Untergrenzen weich über Schlupf, Obergrenzen hart)
@@ -249,6 +261,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     # Schutzzeit in seiner aktuellen Stellung. Danach wird ein Wechsel nur erlaubt,
     # wenn der Verdichter im Umschaltintervall und zuvor mindestens min_off_steps
     # vollständige Intervalle aus war.
+    forced_steps = inp.wp_locked_steps  # so lange liegt die Betriebsart fest (für die Komfortprüfung)
     if has_dhw and cfg.valve_switch_needs_stop:
         if inp.wp_on_now:
             first_switch_step = max(
@@ -261,6 +274,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
                 max(0, cfg.wp_min_off_steps - inp.wp_off_steps_now),
             )
         current_mode = 1.0 if inp.dhw_mode_now else 0.0
+        forced_steps = max(forced_steps, first_switch_step + 1)
         for t in range(min(first_switch_step, N)):
             lo[dhw_mode.start + t] = hi[dhw_mode.start + t] = current_mode
     # Heizstab
@@ -339,6 +353,8 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
                         a[m] = sign; a[prev] = -sign
                         add(a, -np.inf, 1)
         # Mindestleistung gilt für die Summe der beiden (exklusiven) Verbraucher.
+        a = row(); a[qb.start + t] = 1; a[qd.start + t] = 1
+        add(a, -np.inf, float(wp_cap[t]))
         a = row(); a[qb.start + t] = 1; a[qd.start + t] = 1; a[u.start + t] = -cfg.wp_min_kw
         add(a, 0, np.inf)
         # Starts: s_t >= u_t - u_{t-1}
@@ -381,11 +397,19 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
 
     for t in range(N + 1):
         a = row(); a[E.start + t] = 1; a[slE.start + t] = 1
-        add(a, inp.e_min, np.inf)
+        e_need = inp.e_min
+        if inp.e_min_at is not None and t < len(inp.e_min_at):
+            e_need = min(inp.e_cap, max(e_need, inp.e_min_at[t]))
+        add(a, e_need, np.inf)
         if has_dhw:
-            w_need = max(inp.w_min, inp.w_required_at.get(t, 0.0))
             a = row(); a[W.start + t] = 1; a[slW.start + t] = 1
-            add(a, w_need, np.inf)
+            add(a, inp.w_min, np.inf)
+            w_req = inp.w_required_at.get(t, 0.0)
+            if w_req > inp.w_min:
+                # Legionellen-Ziel mit eigenem, milderem Schlupf: die WP soll es erreichen; den
+                # Heizstab dafür stundenlang laufen zu lassen (oben 70 °C, unten kalt) lohnt nicht.
+                a = row(); a[W.start + t] = 1; a[slW.start + t] = 1; a[slL.start] = 1
+                add(a, w_req, np.inf)
 
     a = row(); a[wb] = 1
     add(a, 0, 1)
@@ -524,6 +548,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
         if has_dhw:
             c[qd] = el_pts * dt / cop_d
         c[r] = el_pts * cfg.rod_kw * dt
+    c[r] += cfg.rod_penalty_per_kwh * cfg.rod_kw * dt  # Heizstab nur als Reserve
     c[s] = cfg.start_penalty
     # Jeder Ventilwechsel kostet einen Verdichter-Stillstand (wenn verlangt), sonst nur wenig
     c[dm] = cfg.valve_switch_penalty if cfg.valve_switch_needs_stop else 0.01
@@ -534,6 +559,7 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     )
     c[slE] = cfg.comfort_penalty_per_kwh
     c[slW] = cfg.comfort_penalty_per_kwh
+    c[slL] = cfg.legionella_penalty_per_kwh
     c[unE] = c[unW] = 4 * cfg.comfort_penalty_per_kwh * dt
     if use_tiers:
         # Mehrverbrauch, wenn Wärme auf höherem Temperaturniveau eingelagert wird
@@ -541,7 +567,14 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
             c[inc] = el_pts * np.maximum(0.0, 1.0 / cop_h - 1.0 / cop_b)
     # Restwert der gespeicherten Energie am Ende (sonst leert der Plan alles)
     unit_value = cfg.terminal_value_factor * float(np.median(el_pts / cop_b))
-    c[E.start + N] = -unit_value
+    # Gespeicherte Pufferwärme ist am Horizontende nur so viel wert, wie danach voraussichtlich
+    # verheizt wird (ein Tag Bedarf wie im Horizont). Im Sommer ist das ~0: sonst lädt die KI
+    # PV-Strom in einen Puffer, den niemand braucht.
+    useful = float(np.mean(inp.heat_demand_kw)) * 24.0 if N else 0.0
+    hi[ev] = max(0.0, useful)
+    a = row(); a[ev.start] = 1; a[E.start + N] = -1
+    add(a, -np.inf, 0.0)
+    c[ev] = -unit_value
     if has_dhw:
         c[W.start + N] = -unit_value
 
@@ -583,7 +616,12 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     comfort_shortfall = float(x[slE].sum() + x[slW].sum())
     # Eine Unterdeckung, die schon beim Start besteht (z. B. nach dem Duschen), ist nicht
     # vermeidbar. Nur Unterdeckung, die im Plan neu entsteht oder wächst, verwirft den Plan.
-    avoidable = sum(float(np.sum(np.maximum(0.0, np.diff(x[sl])))) for sl in (slE, slW))
+    # Wachsende Unterdeckung zählt nur, wo die WP noch Luft hatte (nicht gesperrt, nicht an der
+    # Leistungsgrenze): steigt der Bedarf bei Frost schneller als die Kaskade liefern kann, ist das
+    # nicht vermeidbar und kein Grund, den Plan zu verwerfen.
+    headroom = (hi[u] > 0) & (x[qb] + x[qd] < wp_cap - 0.1)
+    headroom[:min(forced_steps, N)] = False  # Ventil darf erst nach Lauf-/Stillstandszeit wechseln
+    avoidable = sum(float(np.sum(np.maximum(0.0, np.diff(x[sl])) * headroom)) for sl in (slE, slW))
     # Ungedeckter Bedarf zählt erst ab dem Schritt, in dem die WP wieder laufen dürfte.
     wp_free = int(np.argmax(hi[u] > 0)) if np.any(hi[u] > 0) else N
     unserved = (x[unE] + x[unW]) * dt
@@ -681,3 +719,12 @@ def _validate_problem(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: f
 def _pad(vals: list[float], n: int) -> list[float]:
     vals = list(vals) or [0.0]
     return (vals + [vals[-1]] * n)[:n]
+
+
+def wp_capacity_kw(t_out: list[float] | None, n: int, cfg: OptimizerConfig) -> np.ndarray:
+    """Thermische Höchstleistung der Kaskade je Schritt (sinkt bei Kälte)."""
+    if t_out is None:
+        return np.full(n, cfg.wp_max_kw)
+    t = np.asarray((list(t_out) + [t_out[-1]] * n)[:n] if t_out else [7.0] * n, dtype=float)
+    f = np.clip(1 + cfg.wp_capacity_slope * (t - 7.0), cfg.wp_capacity_min, 1.1)
+    return np.maximum(cfg.wp_min_kw, cfg.wp_max_kw * f)

@@ -191,6 +191,12 @@ ha:
   wp_vorlauf_max: 55
   holz_sperre_h: 4
   legionellen_letzte_tage: 3   # so lange liegt der letzte 60-°C-Hub zu Simulationsbeginn zurück
+  wp_ww_hysterese: 5           # WW-Hysterese der WP (input_number.ki_heizung_wp_ww_hysterese), für den Anstoß
+  ww_soll_max: 60              # höchster WW-Soll beim Anstoß
+  ww_anstoss_min: 10           # lädt die WP so lange nach dem Anstoß nicht, gilt der WW-Block als erledigt
+  wp_hysterese: 5              # Heiz-Hysterese der WP (Start bei Rücklauf < Soll - 5 K)
+  wp_stopp_abstand: 2          # WP stoppt bei Rücklauf >= Soll - 2 K
+  wp_kw_je_k: 3.2              # Wärmeleistung je K Spreizung (Durchfluss x c_p) einer Einheit
 
 # --------------------------------------------------------------- KI-Server im Zeitraffer
 server:

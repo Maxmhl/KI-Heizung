@@ -88,3 +88,18 @@ def test_household_toggle_via_api():
         runner.stop()
 
     asyncio.run(run())
+
+
+def test_observer_toggle_via_api():
+    async def run():
+        runner = SimRunner("schnelltest", "ki", speed=0)
+        async with TestClient(TestServer(make_app(runner))) as c:
+            snap = await (await c.post("/api/control", json={"observe": True, "action": "step", "minutes": 3})).json()
+            assert snap["observe"] is True and snap["safety"]["mode"] == "beobachten"
+            assert any("Beobachtermodus an" in e["text"] for e in snap["log"])
+            snap = await (await c.post("/api/control", json={"observe": False})).json()
+            assert snap["observe"] is False
+            assert (await c.post("/api/control", json={"observe": 1})).status == 400
+        runner.stop()
+
+    asyncio.run(run())

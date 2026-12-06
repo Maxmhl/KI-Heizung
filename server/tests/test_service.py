@@ -52,8 +52,11 @@ def test_example_config_plans_with_dhw_tank_and_octopus_windows():
                      OptimizerConfig(**ocfg))
     on = [s for s in full["steps"] if s["wp_enable"]]
     assert on, "WP muss bei -2 °C laufen"
-    cheap = [s for s in on if s["price_ct"] == 18.0]
-    assert len(cheap) / len(on) > 0.6
+    # Der Großteil der Wärme kommt im günstigen Fenster (die WP darf dazwischen mit kleiner
+    # Leistung weiterlaufen, statt neu zu starten)
+    heat = [s["wp_power_kw"] for s in full["steps"]]
+    cheap = [s["wp_power_kw"] for s in full["steps"] if s["price_ct"] == 18.0]
+    assert sum(cheap) / sum(heat) > 0.6
 
 
 import pytest

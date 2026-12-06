@@ -47,6 +47,7 @@ planner:
   t_required_flow: 40.0
   buffer_t_max: 80.0
   buffer_reserve_min_kwh: 15.0
+  buffer_hot_volume_l: 1000  # so viel Puffer (oben) mindestens auf Heizkurven-Vorlauf (Heizkörper bei Frost)
   dhw_mode: speicher        # Trinkwasserspeicher: Legionellenschutz wöchentlich 60 °C
   dhw_t_cold: 12.0          # Kaltwasser
   dhw_t_wp_max: 52.0        # WP lädt nur bis hier (Effizienz)
@@ -69,9 +70,10 @@ optimizer:
   # Zielfunktion: Effizienz und Kosten gleich gewichtet (1 kWh Strom = 21 Punkte + Preis in ct)
   energy_weight: 21.0
   cost_weight: 1.0
-  start_penalty: 10.0
+  start_penalty: 100.0    # Punkte je Verdichterstart (Verschleiß, Anlaufverluste; gegen Takten)
   rod_kw: 2.0               # Heizstab 2 kW im Warmwasserspeicher
   rod_target: dhw
+  rod_penalty_per_kwh: 150.0 # Zusatzpunkte je kWh Heizstab: nur Reserve, wenn die WP nicht kann
   wood_enabled: true
   wood_burn_kwh: 50.0
   wood_burn_h: 4.0

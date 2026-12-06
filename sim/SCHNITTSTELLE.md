@@ -44,6 +44,7 @@ Alle Felder optional, kombinierbar:
 * `step` rechnet `minutes` Simulationsminuten (Standard 1, höchstens 1440).
 * `params`: Anlagenparameter aus `anlage.yaml` per Pfad, Listen mit Index (`haus.heizkreise.0.ua_kw_k`).
 * `household`: Haushalt-Agent ein/aus (true/false).
+* `observe`: Beobachtermodus ein/aus (true/false): KI-Server lernt und plant, die HA-Regel (Fallback) steuert; `safety.mode` ist dann `beobachten`.
 * Im Live-Betrieb sind `speed` und `scenario` gesperrt.
 
 ### POST /api/event
@@ -75,6 +76,7 @@ circuits: [{id, name, pump, flow, ret, mixer (Mischer-Soll °C), p_th, m_kg_s,
             rooms: [{id, name, t, t_mass, target, valve 0..1, thermostat, window_open,
                      radiators: [{id, type: fussboden|heizkoerper, p_th, p_nenn}]}]}]
 pv: {p}, battery: {soc, p (+laden)}
+observe: bool (Beobachtermodus)
 household: {enabled, persons[{name, role, home, activity}], today[Notizen], windows_open[Heizkreise]}
 plan_step: gültiger Schritt aus heizung/plan/aktuell oder null
 safety: {mode: ki|fallback|notkuehlung|extern, plan_valid, locks{holz, uebertemperatur, sensoren_ok, ich_heize_an},

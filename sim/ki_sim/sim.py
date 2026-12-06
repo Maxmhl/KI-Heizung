@@ -162,6 +162,14 @@ class Simulation:
         self.plant.occupants = self.household if on else self.static_occupants
         self._log(f"Haushalt-Agent {'eingeschaltet' if on else 'ausgeschaltet'}", "info")
 
+    def set_observe(self, on: bool) -> None:
+        """Beobachtermodus (input_boolean.ki_heizung_schattenmodus): KI lernt, Fallback steuert."""
+        if on == self.ha.schattenmodus:
+            return
+        self.ha.schattenmodus = on
+        self._log("Beobachtermodus an: KI lernt und plant, die Regel steuert" if on
+                  else "Beobachtermodus aus: KI steuert")
+
     def _household_tick(self) -> None:
         now = self.now
         nxt = now + timedelta(seconds=self.dt_s)
@@ -248,7 +256,8 @@ class Simulation:
             self.current_step = self.server.current(now)
         wood_before = p.wood.status
         if self.ha_logic:
-            self.ha.tick(now, sensors, p.act, self.current_step, p.wood.status, wp_running)
+            self.ha.tick(now, sensors, p.act, self.current_step, p.wood.status, wp_running,
+                         wp_running and p.hp.mode == "warmwasser")
         else:
             self.ha.modus = "extern"
         for text in self.ha.events:
@@ -428,6 +437,7 @@ class Simulation:
             "grid_kw": round(r.grid_import_kw - r.grid_export_kw, 2),
             "price_ct": self.tariff.price_at(p.now), "persons_home": r.persons,
             "plan_step": step,
+            "observe": self.ha.schattenmodus,
             "household": {
                 "enabled": self.household_enabled,
                 "persons": self.household.status(p.now) if self.household_enabled else [],

@@ -19,7 +19,7 @@ import numpy as np
 
 from .buffer import CP_KWH_PER_L_K, BufferStack
 from .learning import Excitation
-from .optimizer import OptimizerConfig, OptimizerInput, OptimizerResult, optimize
+from .optimizer import wp_capacity_kw, OptimizerConfig, OptimizerInput, OptimizerResult, optimize
 from .rc_model import HouseHeatModel, cop_estimate
 from .tariff import TimeOfUseTariff
 
@@ -55,6 +55,9 @@ class PlannerConfig:
     t_required_flow: float = 40.0  # °C, Vorlauf Heizkreise (wird aus dem Modell überschrieben)
     buffer_t_max: float = 80.0  # °C, bis hier darf geplant werden
     buffer_reserve_min_kwh: float = 15.0
+    # So viel Liter oben im Puffer müssen mindestens die Vorlauftemperatur der Heizkurve haben
+    # (Heizkörper-Kreis bei Frost). Puffer sind in Reihe: oben ist der erste Speicher.
+    buffer_hot_volume_l: float = 1000.0
     # "brauchwasser": Heizwasser-Puffer, der die Frischwasserstation versorgt (keine Legionellen)
     # "speicher": Trinkwasserspeicher (Legionellenschutz nötig)
     # "friwa": Station hängt direkt am Heizungspuffer
@@ -64,6 +67,12 @@ class PlannerConfig:
     dhw_t_min: float = 45.0
     legionella_temp: float = 60.0
     legionella_interval_days: float = 7.0
+    # Spätestens so lange nach Fälligkeit muss der Hub erledigt sein. Ohne feste Frist schiebt
+    # jede neue Planung den günstigsten Block wieder in den nächsten Tag und er kommt nie.
+    legionella_grace_h: float = 24.0
+    # WW-Soll der WP beim Hub etwas über 60 °C: Sie stoppt, sobald ihr eigener Fühler den Soll
+    # erreicht; oben im Speicher sollen sicher 60 °C ankommen.
+    legionella_wp_margin_k: float = 2.0
     legionella_by: str = "wp"  # "wp" (effizienter) oder "heizstab" (Reserve)
     t_room_target: float = 21.0
     base_load_kw: float = 0.6  # Hausverbrauch ohne WP/Heizstab (Startwert, später gelernt)
@@ -172,6 +181,8 @@ def plan(
         wood_allowed=wood_allowed,
         e_low=min(e_low, e_cap),
         cop_buffer_high=cop_hi,
+        t_out=t_out,
+        e_min_at=[_energy(pcfg.buffer_hot_volume_l, flow[min(t, N - 1)], pcfg.t_return) for t in range(N + 1)],
     )
     if snap.pv_forecast:
         inp.pv_kw = pv_series(snap.pv_forecast, start, N, dt)
@@ -194,7 +205,11 @@ def plan(
         if pcfg.dhw_mode == "speicher" and due and pcfg.legionella_by == "wp":
             # Hub 52 -> 60 °C mit der WP zur Zeit mit den geringsten "Punkten" je kWh Wärme
             # (Effizienz und Preis gemeinsam), z. B. warmer Nachmittag im günstigen Fenster
-            k = max(2, math.ceil(lift_kwh / (0.5 * ocfg.wp_max_kw * ocfg.step_h)))
+            # So viele Schritte, wie die WW-Leistung (nur Master) für den ganzen Weg auf 60 °C
+            # braucht: nach dem Duschen ist der Speicher unten kalt, dann reicht der Hub 52 -> 60 nicht.
+            dhw_kw = ocfg.dhw_max_share * min(wp_capacity_kw(t_out, N, ocfg))
+            need_kwh = max(lift_kwh, w60 * 0.98 - inp.w0)
+            k = max(2, math.ceil(need_kwh / (0.8 * dhw_kw * ocfg.step_h)))
             cop60 = [cop_estimate(to, pcfg.legionella_temp + 3) for to in t_out]
             score = [(ocfg.energy_weight + ocfg.cost_weight * p) / c for p, c in zip(prices, cop60)]
             lock_steps = _steps_until(start, snap.wp_locked_until, dt, N)
@@ -211,7 +226,12 @@ def plan(
             else:
                 switch_step = 0 if snap.wp_off_steps >= 1 else 1
                 first_charge = max(switch_step + 1, off_remaining)
-            available = score[first_charge:min(day, N)]
+            window = min(day, N)
+            if snap.last_legionella is not None:
+                deadline = snap.last_legionella + timedelta(days=pcfg.legionella_interval_days,
+                                                            hours=pcfg.legionella_grace_h)
+                window = min(window, max(first_charge + k, _steps_until(start, deadline, dt, N)))
+            available = score[first_charge:window]
             if len(available) >= k:
                 legionella_steps = [
                     first_charge + i for i in _cheapest_block(available, k)
@@ -249,14 +269,14 @@ def plan(
                 "wp_enable": bool(res.wp_on[t]),
                 "wp_mode": "warmwasser" if to_dhw else "puffer",
                 "wp_power_kw": round(float(res.q_buffer[t] + res.q_dhw[t]), 1),
-                "wp_flow_setpoint": round(pcfg.dhw_t_wp_max + 5 if to_dhw else flow[t] + 5, 1),
+                "wp_flow_setpoint": round(flow[t] + 5, 1),  # Heiz-Soll; WW lädt die WP über HR 6403
                 "circuit_flow_setpoint": round(flow[t], 1),
                 "buffer_target": round(
                     min(pcfg.buffer_t_max, pcfg.t_return + res.energy_buffer[t + 1] / (buf.volume_l * CP_KWH_PER_L_K)),
                     1,
                 ),
                 "dhw_target": pcfg.legionella_temp if t in legionella_steps else pcfg.dhw_t_wp_max,
-                "dhw_wp_target": pcfg.legionella_temp
+                "dhw_wp_target": pcfg.legionella_temp + pcfg.legionella_wp_margin_k
                 if (t in legionella_steps and pcfg.legionella_by == "wp")
                 else pcfg.dhw_t_wp_max,  # WW-Soll der WP (HR 6403)
                 "heater_rod": bool(res.rod_on[t]),

@@ -78,9 +78,12 @@ class Metrics:
         if "dusche" not in r.draw_kinds:
             self._in_cold_shower = False
         top = float(plant.dhw.temps[plant.cfg["warmwasser"]["fuehler_oben"]])
+        # Ein Hub zählt beim Erreichen von 60 °C; neu scharf erst, wenn der Speicher wieder abgekühlt ist
         if top >= 60.0 and not self._ww60:
             self.legionella_hits.append(now.isoformat())
-        self._ww60 = top >= 59.5
+            self._ww60 = True
+        elif top < 58.0:
+            self._ww60 = False
         if modus == "ki":
             self.ki_min += dt_s / 60
         self.buffer_max = max(self.buffer_max, float(plant.buffer.temps.max()))

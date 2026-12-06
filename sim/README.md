@@ -111,3 +111,40 @@ Ergebnisse (Stromrechnung KI gegen Fallback): Schnelltest −6,6 %, Störungen �
 −7,1 % bei gleichem Komfort; Sommer +1,97 € (mehr Eigenverbrauch, weniger Einspeisung), dafür keine
 kalten Duschen.
 Die Vergleichstabellen stehen nach jedem Lauf in `runs/<lauf>/vergleich.md`.
+
+## Stand nach den Korrekturen (6. Dezember 2026, mit Haushalt-Agent)
+
+Behoben in Server und HA-Paket (Befunde 2 bis 5 und 8):
+
+* **WW-Hysterese:** HA hebt den WW-Soll einmal je Plan-Block kurz über oben + WW-Hysterese,
+  bis die WP lädt, dann gilt der Plan-Soll. Lädt sie nach 10 min nicht (Fühler warm), gilt der
+  Block als erledigt und die WP heizt nicht ungeplant den Puffer. Der Heiz-Soll bleibt in
+  WW-Schritten auf Heizkurven-Niveau.
+* **Takten:** Im Heiz-Block setzt HA den Vorlauf-Soll über Puffer unten + Hysterese (Anlauf)
+  bzw. + geplante Leistung / kW je K (Lauf), damit die WP läuft, statt sich selbst abzuschalten.
+  Startkosten 100 Punkte.
+* **Kälte:** Der Optimierer kennt die sinkende Leistung der Kaskade (Datenblatt prüfen) und hält
+  oben im Puffer 1000 l auf Heizkurven-Vorlauf (Heizkörperkreis).
+* **Legionellen:** Ladedauer nach tatsächlichem Bedarf, feste Frist (24 h nach Fälligkeit),
+  WP-Soll 62 °C. Zählfehler in den Kennzahlen behoben (ein Hub knapp über 60 °C zählte nie).
+* **Heizstab** nur noch Reserve (Zusatzkosten je kWh) und nur, solange oben das Ziel fehlt.
+* **Sommer:** Pufferwärme am Horizontende ist nur so viel wert wie der erwartete Heizbedarf.
+
+`python -m ki_sim vergleich <szenario>` (KI gegen Fallback, Haushalt-Agent an):
+
+| Szenario | Stromrechnung KI / Fallback | WP-Starts | Heizstab kWh | Raum zu kalt Kh | Legionellen |
+| --- | --- | --- | --- | --- | --- |
+| Schnelltest (1 Tag) | 14,15 / 18,56 € | 6 / 5 | 0 | 0,65 / 0,65 | – |
+| Winterwoche | 130,60 / 142,06 € (−8 %) | 87 / 45 | 4,6 | 0,48 / 0,37 | 1 / 0 |
+| Sommer (4 Tage) | −39,22 / −40,45 € | 24 / 2 | 0,5 | 0 / 0 | 1 / 0 |
+| Kältewelle (3 Tage) | 56,22 / 80,37 € | 62 / 54 | 8,4 | 8,4 / 3,5 | 0 / 0 |
+
+Vorher (gleiche Läufe): Winterwoche 171 Starts und 12,8 kWh Heizstab, Kältewelle 41,8 Kh zu
+kalt, nie ein Legionellen-Hub, Schnelltest 12 h je Tag "Plan WW, WP heizt Puffer".
+
+Noch offen: Bei kurzen Läufen hinterlässt die KI den Speicher leerer als der Fallback (am Ende
+der Winterwoche etwa 30 kWh Wärme), das schönt die Kosten um einige Prozent. In der Kältewelle
+ist es mit KI etwas kälter als mit Fallback. Der Fallback lässt im Sommer das Warmwasser kalt
+werden (Befund 6, abhängig davon, ob "Unit aus" WW sperrt). Mit nur zwei WW-Fühlern kann der
+Server einen stark geschichteten Speicher (oben heiß, unten kalt) nicht von "halb leer"
+unterscheiden; der WW-Fühler der WP per Modbus würde helfen.

@@ -37,7 +37,7 @@ verlauf.csv / verlauf.jsonl  Zeitreihe alle 5 Simulationsminuten
   wp_p_el/wp_p_th  Strom/Wärme beider WP kW; cop; wp_mode aus|puffer|warmwasser; wp_units; wp_flow_set (HA-Soll)
   rod_kw Heizstab, wood_p_th Holzkessel, heating_kw Wärme an die Heizkreise, dhw_draw_kw Zapfung (kW)
   pv_kw, house_kw (inkl. WP/Stab), battery_soc %, battery_kw (+laden), grid_kw (+Bezug/-Einspeisung), price_ct
-  mode           ki | fallback | schatten | aus | extern (wer gerade schaltet)
+  mode           ki | fallback | beobachten | aus | extern (wer gerade schaltet)
   room_1..3      Raumtemperatur Heizkreis 1..3 °C; flow_1..3 Mischer-Vorlauf (leer = Pumpe aus)
 plaene.jsonl     jeder Fahrplan des KI-Servers (Format wie MQTT heizung/plan, mit reasons)
 protokoll.jsonl  Ereignisse/Warnungen/Fehler {t, text, level}

@@ -182,3 +182,27 @@ def test_compressor_respects_minimum_off_time():
         OptimizerConfig(wood_enabled=False, wp_min_off_steps=2),
     )
     assert not res.wp_on[:2].any()
+
+
+def test_heat_pump_capacity_drops_in_frost():
+    from ki_heizung.optimizer import wp_capacity_kw
+    cap = wp_capacity_kw([7.0, -15.0], 2, OptimizerConfig())
+    assert cap[0] == 32.0 and 17 < cap[1] < 21
+
+
+def test_frost_capacity_limits_heat_pump_output():
+    res = optimize(_inp(t_out=[-15.0] * N, heat_demand_kw=[15.0] * N), OptimizerConfig(wood_enabled=False))
+    assert (res.q_buffer + res.q_dhw).max() <= 32 * (1 + 0.018 * (-22)) + 1e-6
+
+
+def test_buffer_kept_hot_enough_for_radiators():
+    e_hot = [40.0] * (N + 1)
+    res = optimize(_inp(e0=60, e_min_at=e_hot), OptimizerConfig(wood_enabled=False))
+    assert res.energy_buffer.min() >= 40 - 1e-6
+
+
+def test_no_buffer_loading_without_future_heat_demand():
+    # Sommer: kein Heizbedarf, viel PV. Gespeicherte Pufferwärme ist dann nichts wert.
+    res = optimize(_inp(heat_demand_kw=[0.0] * N, e0=20, pv_kw=[15.0] * N, base_load_kw=[0.5] * N,
+                        battery_soc_kwh=30.0), OptimizerConfig(wood_enabled=False, battery_kwh=30.0))
+    assert res.energy_buffer[-1] <= 20 + 1e-6 and not res.wp_on.any()

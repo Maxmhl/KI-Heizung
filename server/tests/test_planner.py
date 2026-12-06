@@ -58,7 +58,7 @@ def test_legionella_by_heat_pump_800l():
     snap = _snap(last_legionella=None, dhw=build_stack([[52, 45]], 800))
     full, res = _run(snap, rod_kw=2.0, rod_target="dhw")
     assert not any(s["heater_rod"] for s in full["steps"])  # Heizstab nur Reserve
-    lift = [s for s in full["steps"] if s["dhw_wp_target"] == 60]
+    lift = [s for s in full["steps"] if s["dhw_wp_target"] >= 60]
     assert lift and all(s["dhw_target"] == 60 for s in lift)
     # Das Umschaltventil stellt die Newntide selbst um: kein erzwungener Stillstand nötig.
     i = full["steps"].index(lift[-1]) + 1
@@ -98,3 +98,13 @@ def test_plan_distinguishes_repeated_local_hour_at_dst_fall_back():
     full, _ = _run(snap, PlannerConfig(horizon_h=1), wood_enabled=False)
     assert full["steps"][0]["start"] == "2026-10-25T02:30:00+01:00"
     assert full["steps"][1]["start"] == "2026-10-25T02:45:00+01:00"
+
+
+def test_legionella_deadline_is_not_postponed_every_replan():
+    # Seit 7 Tagen und 22 h kein Hub: Frist (Fälligkeit + 24 h) läuft in 2 h ab. Der Hub muss
+    # jetzt kommen, nicht morgen Nachmittag im günstigsten Fenster.
+    now = datetime(2026, 12, 5, 14, 7, tzinfo=TZ)
+    snap = _snap(last_legionella=now - timedelta(days=7, hours=22), dhw=build_stack([[52, 45]], 800))
+    full, _ = _run(snap)
+    lift = [i for i, s in enumerate(full["steps"]) if s["dhw_wp_target"] >= 60]
+    assert lift and lift[-1] < 12

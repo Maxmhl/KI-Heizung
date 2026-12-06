@@ -294,6 +294,10 @@ async def h_control(req: web.Request) -> web.Response:
             r.speed = sp
         for path, value in (b.get("params") or {}).items():
             r.sim.set_param(path, value)
+        if "observe" in b:
+            if not isinstance(b["observe"], bool):
+                raise ValueError("observe muss true oder false sein")
+            r.sim.set_observe(b["observe"])
         if "household" in b:
             if not isinstance(b["household"], bool):
                 raise ValueError("household muss true oder false sein")

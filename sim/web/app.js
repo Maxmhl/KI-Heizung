@@ -180,6 +180,10 @@ function render(s) {
   $('subtitle').textContent = `Szenario ${scen ? scen.name : s.scenario || '–'} · Regler ${s.controller === 'fallback' ? 'Fallback' : 'KI-Server'}`
     + (isNum(s.persons_home) ? ` · ${s.persons_home} ${s.persons_home === 1 ? 'Person' : 'Personen'} zu Hause` : '');
 
+  const ob = $('btnObserve');
+  ob.textContent = 'Beobachtermodus ' + (s.observe ? 'an' : 'aus');
+  ob.setAttribute('aria-pressed', String(!!s.observe));
+  ob.classList.toggle('primary', !!s.observe);
   const hh = s.household || {};
   const hb = $('btnHousehold');
   hb.textContent = 'Haushalt-Agent ' + (hh.enabled ? 'an' : 'aus');
@@ -265,7 +269,7 @@ function renderSchema(s) {
   $('safetyLine').textContent = `${modeName(sf.mode)} · ${sf.plan_valid ? 'Plan gültig' : 'kein Plan'}${locks.length ? ' · ' + locks.join(', ') : ''}`;
 }
 function pct(v) { return isNum(v) ? (v <= 1 ? v * 100 : v) : null; }
-function modeName(m) { return { ki: 'KI steuert', fallback: 'Fallback', notkuehlung: 'NOTKÜHLUNG', schatten: 'Schattenmodus' }[m] || m || '–'; }
+function modeName(m) { return { ki: 'KI steuert', fallback: 'Fallback', notkuehlung: 'NOTKÜHLUNG', schatten: 'Schattenmodus', beobachten: 'Beobachtermodus (Regel steuert)' }[m] || m || '–'; }
 
 function renderRooms(s) {
   const rows = [];
@@ -472,6 +476,10 @@ function initControls() {
   $('btnRun').onclick = () => control({ action: state.snap?.running ? 'pause' : 'start' }, state.snap?.running ? 'Pause' : 'Start');
   $('btnStep').onclick = () => control({ action: 'step' });
   $('btnExport').href = API + '/api/export';
+  $('btnObserve').onclick = () => {
+    const on = !state.snap?.observe;
+    control({ observe: on }, on ? 'Beobachtermodus an: KI lernt, Regel steuert' : 'Beobachtermodus aus: KI steuert');
+  };
   $('btnHousehold').onclick = () => {
     const on = !state.snap?.household?.enabled;
     control({ household: on }, on ? 'Haushalt-Agent an' : 'Haushalt-Agent aus');
