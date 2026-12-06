@@ -1,205 +1,145 @@
-# KI-Heizung auf TrueNAS SCALE
+# Steuerung und Simulator in einem Ubuntu-Container auf TrueNAS
 
-Zwei Apps, beide als "Custom App" per YAML:
+Beide laufen zusammen in **einem** Ubuntu-Container (LXC) auf TrueNAS, als normale
+systemd-Dienste. Keine TrueNAS-Apps, kein Docker.
 
-| App | Inhalt | Zugriff |
-| --- | --- | --- |
-| `ki-heizung` | KI-Server, spricht mit dem MQTT-Broker von Home Assistant | keine Ports |
-| `ki-heizung-sim` | eigener Broker, eigener KI-Server, Simulator mit Web-Oberfläche | `http://<truenas-ip>:8090` |
+| Dienst | was | Broker |
+|---|---|---|
+| `ki-heizung` | Steuerung der echten Anlage | MQTT-Broker von Home Assistant |
+| `mosquitto` | eigener Simulations-Broker, nur `127.0.0.1:1884` | – |
+| `ki-sim-server` | KI-Server für den Simulator | Sim-Broker 1884 |
+| `ki-sim` | Simulator + Web-Oberfläche `http://<container-ip>:8090` | Sim-Broker 1884 |
 
-Die Simulator-App hat absichtlich einen eigenen Broker. Hinge sie am Broker von Home Assistant,
-würde die echte Anlage die Pläne aus der Simulation ausführen.
+Der Simulator spricht **nie** mit dem HA-Broker: sonst würde die echte Anlage die Pläne
+aus der Simulation ausführen. Der Sim-Broker lauscht nur im Container selbst.
 
-Voraussetzungen: TrueNAS SCALE 24.10 oder neuer (Apps laufen dort mit Docker), unter
-**Apps** ist ein Pool für Apps gewählt. Überall unten steht `tank` für deinen Pool: ersetze es.
+Ablage im Container:
 
----
+| Pfad | Inhalt |
+|---|---|
+| `/opt/ki-heizung` | Repo + Python-Umgebung (`venv`) |
+| `/etc/ki-heizung/steuerung.yaml` | Konfiguration der Steuerung |
+| `/etc/ki-heizung/sim-server.yaml` | Konfiguration des Sim-KI-Servers (passt schon) |
+| `/etc/ki-heizung/sim.env` | Startbefehl des Simulators |
+| `/var/lib/ki-heizung/steuerung`, `/var/lib/ki-heizung/sim` | gelernte Daten |
+| `/opt/ki-heizung/sim/runs` | Ergebnisse der Simulationsläufe |
 
-## 1. Images bauen (einmalig und nach jedem Update)
+## 1. Container auf TrueNAS anlegen
 
-Die Images baut GitHub und legt sie privat in deiner Container-Registry ab
-(`ghcr.io/maxmhl/ki-heizung-server` und `ghcr.io/maxmhl/ki-heizung-sim`).
+Damit Home Assistant und dein Browser den Container direkt erreichen, bekommt er eine
+eigene IP im Heimnetz. Dafür einmalig eine Netzwerkbrücke auf TrueNAS:
 
-Das passiert automatisch bei jedem Push auf `main` und, bis alles gemergt ist, auf
-`claude/truenas-container`. Kontrolle: GitHub -> Repository **KI-Heizung** -> **Actions** ->
-**Container-Images**, beide Jobs müssen grün sein (rund 3 Minuten). Sobald der Workflow in
-`main` liegt, kannst du ihn dort auch per **Run workflow** von Hand starten.
+1. **Network → Interfaces → Add**: Type **Bridge**, Name `br0`, Bridge Members = deine
+   Netzwerkkarte (z. B. `enp3s0`). Die IP von TrueNAS von der Karte auf `br0` umziehen
+   (DHCP an `br0` oder dieselbe feste IP), **Test Changes → Save Changes**.
+   Achtung: Dabei ist TrueNAS kurz nicht erreichbar; ohne Bestätigen rollt es nach 60 s zurück.
+2. **Containers → Configuration → Settings → Default Network → Bridge**: `br0`.
+   (Bei „Automatic“ hängt der Container hinter NAT und Port 8090 ist von außen nicht erreichbar.)
+3. **Containers → Create New Container**:
+   - Name `ki-heizung`, **Autostart** an
+   - **Browse Catalog** → `ubuntu` → Version **24.04 (noble)**, Variante *default* → **Select**
+   - Pool wählen → **Create**
 
-Diese Läufe setzen den Tag `latest`. Den ziehen die Apps.
+In TrueNAS 25.04 heißt der Bereich **Instances** statt **Containers**, der Ablauf ist
+gleich (dort Typ „Container“ wählen).
 
-## 2. Zugang von TrueNAS zur Registry
+4. Container in der Liste anklicken → Karte **Tools** → **Shell**. Alle weiteren Befehle
+   laufen in dieser Shell (als root). Die IP des Containers zeigt `hostname -I`.
 
-Die Images sind privat. TrueNAS braucht dafür einen Lese-Token.
+## 2. Repo holen
 
-1. GitHub -> Profilbild -> **Settings** -> **Developer settings** -> **Personal access tokens**
-   -> **Tokens (classic)** -> **Generate new token (classic)**.
-   Haken nur bei **read:packages**, Ablaufdatum nach Wunsch. Token kopieren.
-2. TrueNAS -> **System** -> **Shell** (oder per SSH als root), dann:
-
-```bash
-docker login ghcr.io -u Maxmhl
-# Passwort: den Token einfügen
-docker pull ghcr.io/maxmhl/ki-heizung-server:latest
-docker pull ghcr.io/maxmhl/ki-heizung-sim:latest
-```
-
-Zusätzlich die Registry in der Oberfläche eintragen, damit TrueNAS beim Installieren und
-Aktualisieren selbst ziehen kann: **Apps** -> **Configuration** -> **Manage Container Image
-Registries** -> **Add**: URI `https://ghcr.io`, Benutzer `Maxmhl`, Passwort = Token.
-(Je nach TrueNAS-Version heißt der Menüpunkt leicht anders.)
-
-## 3. Ordner und Konfiguration anlegen
-
-In der TrueNAS-Shell:
-
-```bash
-POOL=tank   # <- deinen Pool eintragen
-
-# Steuerung
-mkdir -p /mnt/$POOL/apps/ki-heizung/data
-docker run --rm --entrypoint cat ghcr.io/maxmhl/ki-heizung-server:latest /app/config.example.yaml \
-  > /mnt/$POOL/apps/ki-heizung/config.yaml
-
-# Simulator
-mkdir -p /mnt/$POOL/apps/ki-heizung-sim/runs
-docker run --rm --entrypoint cat ghcr.io/maxmhl/ki-heizung-sim:latest /app/sim-server-config.example.yaml \
-  > /mnt/$POOL/apps/ki-heizung-sim/server-config.yaml
-```
-
-Dann die Steuerungs-Konfiguration anpassen:
+Das Repo ist privat. Lege auf GitHub einen Token an: **Settings → Developer settings →
+Personal access tokens → Fine-grained tokens → Generate new token**, Repository access
+nur `Maxmhl/KI-Heizung`, Permissions **Contents: Read-only**.
 
 ```bash
-nano /mnt/$POOL/apps/ki-heizung/config.yaml
+apt update && apt install -y git
+git clone -b claude/truenas-container https://github.com/Maxmhl/KI-Heizung.git /opt/ki-heizung
+# Benutzername: dein GitHub-Name, Passwort: der Token
+git -C /opt/ki-heizung config credential.helper store   # Token für spätere Updates merken
 ```
 
-Mindestens diese Stellen:
+Sobald alles in `main` gemergt ist, `-b claude/truenas-container` weglassen
+(bzw. später `git -C /opt/ki-heizung checkout main`).
 
-| Abschnitt | Was eintragen |
-| --- | --- |
-| `mqtt.host`, `username`, `password` | IP von Home Assistant und ein HA-Benutzer für den Mosquitto-Broker |
-| `homeassistant.url`, `token` | `http://<ha-ip>:8123` und ein Langzeit-Token (HA -> Profil -> Sicherheit), für die PV-Prognose |
-| `location.lat`, `lon` | dein Standort für die Wettervorhersage |
-
-Speichern mit `Strg+O`, `Enter`, beenden mit `Strg+X`. Die Simulator-Konfiguration passt so,
-wie sie ist.
-
-## 4. Steuerung installieren
-
-TrueNAS -> **Apps** -> **Discover Apps** -> Menü (⋮) oben rechts -> **Install via YAML**.
-Name: `ki-heizung`. Diesen Inhalt einfügen (`tank` ersetzen) und **Save**:
-
-```yaml
-services:
-  ki-heizung:
-    image: ghcr.io/maxmhl/ki-heizung-server:latest
-    container_name: ki-heizung
-    restart: unless-stopped
-    environment:
-      TZ: Europe/Berlin
-    volumes:
-      - /mnt/tank/apps/ki-heizung/config.yaml:/app/config.yaml:ro
-      - /mnt/tank/apps/ki-heizung/data:/app/data
-```
-
-Prüfen (Shell):
+## 3. Installieren
 
 ```bash
-docker logs -f ki-heizung
+bash /opt/ki-heizung/deploy/ubuntu/install.sh
 ```
 
-Erwartet: `Noch kein Zustand von HA`, bis das HA-Paket läuft. Danach alle 15 Minuten
-`Plan: ...`. In HA bleibt der Schattenmodus an, bis du der KI das Steuern erlaubst.
+Das Skript installiert Python, Mosquitto und alle Pakete, legt den Benutzer `ki-heizung`,
+die Konfigurationen und die drei Dienste an. Es darf beliebig oft laufen; vorhandene
+Dateien in `/etc/ki-heizung` überschreibt es nie. Dauer: wenige Minuten.
 
-## 5. Simulator installieren
-
-Wieder **Install via YAML**, Name: `ki-heizung-sim`, Inhalt (`tank` ersetzen):
-
-```yaml
-services:
-  sim-mqtt:
-    image: eclipse-mosquitto:2
-    container_name: ki-sim-mqtt
-    restart: unless-stopped
-    command: ["mosquitto", "-c", "/mosquitto-no-auth.conf"]
-
-  sim-server:
-    image: ghcr.io/maxmhl/ki-heizung-server:latest
-    container_name: ki-sim-server
-    restart: unless-stopped
-    environment:
-      TZ: Europe/Berlin
-    volumes:
-      - /mnt/tank/apps/ki-heizung-sim/server-config.yaml:/app/config.yaml:ro
-    depends_on: [sim-mqtt]
-
-  sim:
-    image: ghcr.io/maxmhl/ki-heizung-sim:latest
-    container_name: ki-sim
-    restart: unless-stopped
-    environment:
-      TZ: Europe/Berlin
-    command: ["live", "mqtt", "--host", "sim-mqtt"]
-    ports:
-      - "8090:8090"
-    volumes:
-      - /mnt/tank/apps/ki-heizung-sim/runs:/app/sim/runs
-    depends_on: [sim-mqtt, sim-server]
-```
-
-Dann im Browser: `http://<truenas-ip>:8090`.
-
-Zwei Betriebsarten des Simulators, umschaltbar über die Zeile `command`:
-
-| `command` | Was passiert |
-| --- | --- |
-| `["live", "mqtt", "--host", "sim-mqtt"]` | Echtzeit: Simulator spielt Anlage und HA, der KI-Server im selben App-Stack plant wie im echten Betrieb. Holt das Live-Wetter von Open-Meteo; ist es nicht erreichbar, nimmt er mit Warnung synthetisches Wetter. |
-| `["live", "mqtt", "--host", "sim-mqtt", "--wetter", "synthetisch"]` | wie oben, aber ohne Internetzugriff fürs Wetter |
-| `["web"]` | schnelle Szenario-Läufe (Winterwoche, Kältewelle …) im Zeitraffer, Auswahl in der Oberfläche |
-
-Ändern: **Apps** -> `ki-heizung-sim` -> **Edit** -> YAML anpassen -> **Save**.
-
-## 6. Aktualisieren
-
-1. Neuen Stand auf `main` pushen (oder den Workflow **Container-Images** von Hand starten) und
-   warten, bis er grün ist.
-2. In TrueNAS:
+## 4. Steuerung einrichten und starten
 
 ```bash
-docker pull ghcr.io/maxmhl/ki-heizung-server:latest
-docker pull ghcr.io/maxmhl/ki-heizung-sim:latest
+nano /etc/ki-heizung/steuerung.yaml
 ```
 
-3. **Apps** -> App auswählen -> **Restart** (oder **Edit** -> **Save**), damit sie mit dem neuen
-   Image startet.
+Eintragen:
+- `mqtt.host`, `username`, `password`: Broker von Home Assistant (Mosquitto-Add-on: IP von HA, Port 1883)
+- `homeassistant.url` und `homeassistant.token`: optional, für die PV-Prognose (HA → Profil → Sicherheit → Langzeit-Token)
+- `location.lat`/`lon` (Standort fürs Wetter) und die übrigen Werte prüfen
+
+```bash
+systemctl enable --now ki-heizung
+journalctl -u ki-heizung -f          # Log ansehen, Strg+C beendet nur die Anzeige
+```
+
+Läuft es, steht nach dem ersten Zustand von HA im Log `Plan: Horizont ...`.
+
+## 5. Simulator starten
+
+```bash
+systemctl enable --now ki-sim-server ki-sim
+```
+
+Web-Oberfläche: `http://<container-ip>:8090`. Der Sim-KI-Server plant nach etwa einer
+Minute (`journalctl -u ki-sim-server -f` zeigt `Plan: ...`).
+
+Betriebsart wechseln: `nano /etc/ki-heizung/sim.env`, eine `SIM_ARGS`-Zeile aktiv lassen,
+dann `systemctl restart ki-sim`.
+
+| `SIM_ARGS` | Betrieb |
+|---|---|
+| `live mqtt --host 127.0.0.1 --port 1884` | Echtzeit: Simulator spielt Anlage und HA, der Sim-KI-Server plant wie im echten Betrieb. Wetter live von Open-Meteo, ohne Internet automatisch synthetisch. |
+| `live mqtt --host 127.0.0.1 --port 1884 --wetter synthetisch` | wie oben, immer synthetisches Wetter |
+| `web --host 0.0.0.0 --port 8090` | Zeitraffer-Szenarien in der Web-Oberfläche; `ki-sim-server` wird dafür nicht gebraucht (`systemctl stop ki-sim-server`) |
+
+Einzelne Läufe von Hand (ohne Dienst):
+
+```bash
+cd /opt/ki-heizung/sim
+sudo -u ki-heizung /opt/ki-heizung/venv/bin/python -m ki_sim szenarien
+sudo -u ki-heizung /opt/ki-heizung/venv/bin/python -m ki_sim lauf winterwoche
+sudo -u ki-heizung /opt/ki-heizung/venv/bin/python -m ki_sim vergleich winterwoche
+```
+
+Ergebnisse landen in `/opt/ki-heizung/sim/runs`.
+
+## 6. Updates
+
+```bash
+bash /opt/ki-heizung/deploy/ubuntu/update.sh
+```
+
+Holt den neuesten Stand, installiert Pakete nach und startet die laufenden Dienste neu.
+Deine Konfigurationen bleiben.
 
 ## 7. Nützliche Befehle
 
 ```bash
-docker ps --filter name=ki-                    # laufen alle Container?
-docker logs --tail 100 ki-heizung              # Logs der Steuerung
-docker logs --tail 100 ki-sim-server           # Logs des KI-Servers im Simulator
-docker logs --tail 100 ki-sim                  # Logs des Simulators
-docker exec ki-sim-mqtt mosquitto_sub -t 'heizung/#' -v   # MQTT im Simulator mitlesen (Strg+C beendet)
-ls /mnt/tank/apps/ki-heizung/data              # gelernte Profile und Protokolle der Steuerung
+systemctl status ki-heizung ki-sim-server ki-sim mosquitto   # Zustand aller Dienste
+journalctl -u ki-heizung -n 100 --no-pager                    # letzte 100 Logzeilen
+systemctl restart ki-heizung                                  # nach Änderung der Konfiguration
+systemctl stop ki-sim ki-sim-server                           # Simulator aus
+systemctl disable --now ki-sim ki-sim-server                  # Simulator dauerhaft aus
+hostname -I                                                   # IP des Containers
 ```
 
-## Ohne GitHub-Registry (Alternative)
-
-Wenn du die Images lieber direkt auf TrueNAS baust, in der Shell:
-
-```bash
-POOL=tank
-cd /mnt/$POOL/apps
-# git läuft hier als Container, weil TrueNAS kein eigenes git mitbringen muss.
-# TOKEN = GitHub-Token mit Leserecht auf das Repository (Scope "repo")
-TOKEN=ghp_...
-docker run --rm -v "$PWD":/git alpine/git clone -b claude/truenas-container \
-  https://Maxmhl:$TOKEN@github.com/Maxmhl/KI-Heizung.git ki-heizung-src
-cd ki-heizung-src
-docker build -t ghcr.io/maxmhl/ki-heizung-server:latest server
-docker build -t ghcr.io/maxmhl/ki-heizung-sim:latest -f sim/Dockerfile .
-```
-
-Danach weiter mit Schritt 3. Updates: im Ordner `ki-heizung-src`
-`docker run --rm -v "$PWD":/git alpine/git pull`, dann die beiden `docker build` erneut und
-die Apps neu starten.
+Sicherung: Konfiguration und gelernte Daten liegen in `/etc/ki-heizung` und
+`/var/lib/ki-heizung`. Wer sie außerhalb des Containers haben will, legt auf TrueNAS ein
+Dataset an und bindet es im Container unter **Filesystem Devices → Add** ein, z. B. als
+`/var/lib/ki-heizung` (vor `install.sh`; Rechte für `truenas_container_unpriv_root` setzen).

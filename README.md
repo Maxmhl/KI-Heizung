@@ -46,9 +46,10 @@ HA-Automationen. Ohne gültigen Plan (`now() >= valid_until`) läuft der Fallbac
 
 ## Betrieb auf TrueNAS
 
-Steuerung und Simulator laufen als zwei Custom Apps auf TrueNAS SCALE. Images baut der
-Workflow **Container-Images** (GitHub Actions) nach `ghcr.io/maxmhl/`. Schritt-für-Schritt
-mit allen Befehlen: [deploy/truenas/ANLEITUNG.md](deploy/truenas/ANLEITUNG.md).
+Steuerung und Simulator laufen zusammen in einem Ubuntu-Container (LXC) auf TrueNAS als
+systemd-Dienste; der Simulator hat einen eigenen, nur lokal erreichbaren MQTT-Broker.
+Installation mit `deploy/ubuntu/install.sh`, Schritt für Schritt mit allen Befehlen:
+[deploy/truenas/ANLEITUNG.md](deploy/truenas/ANLEITUNG.md).
 
 ## MQTT-Topics
 
