@@ -206,3 +206,17 @@ def test_no_buffer_loading_without_future_heat_demand():
     res = optimize(_inp(heat_demand_kw=[0.0] * N, e0=20, pv_kw=[15.0] * N, base_load_kw=[0.5] * N,
                         battery_soc_kwh=30.0), OptimizerConfig(wood_enabled=False, battery_kwh=30.0))
     assert res.energy_buffer[-1] <= 20 + 1e-6 and not res.wp_on.any()
+
+
+def test_running_dhw_charge_with_cold_buffer_is_not_rejected():
+    # WP lädt gerade WW (Mindestlaufzeit, danach Ventil-Stillstand), der Puffer liegt bei Frost schon
+    # unter dem Heizkurven-Ziel: die Unterdeckung in den ersten Schritten ist unvermeidbar und darf
+    # den Plan nicht verwerfen (vorher: „Vermeidbare Komfort-Unterdeckung“ alle 15 min).
+    inp = _inp(
+        price_ct=[24.0] * N, heat_demand_kw=[11.7] * N, e0=27.0, e_min_at=[29.0] * (N + 1),
+        dhw_demand_kw=[0.5] * N, w0=34.0, w_min=30.0, w_cap=45.0, t_out=[-3.0] * N,
+        wp_on_now=True, dhw_mode_now=True, wp_run_steps_now=0, cop_buffer=[3.0] * N, cop_dhw=[2.5] * N,
+    )
+    res = optimize(inp, OptimizerConfig(wood_enabled=False, valve_switch_needs_stop=True, wp_min_run_steps=2))
+    assert res.comfort_shortfall_kwh > 0
+    assert res.energy_buffer[12:].min() >= 29.0 - 1e-6

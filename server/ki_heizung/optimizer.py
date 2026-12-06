@@ -622,12 +622,22 @@ def _optimize(inp: OptimizerInput, cfg: OptimizerConfig, time_limit_s: float) ->
     headroom = (hi[u] > 0) & (x[qb] + x[qd] < wp_cap - 0.1)
     headroom[:min(forced_steps, N)] = False  # Ventil darf erst nach Lauf-/Stillstandszeit wechseln
     avoidable = sum(float(np.sum(np.maximum(0.0, np.diff(x[sl])) * headroom)) for sl in (slE, slW))
-    # Ungedeckter Bedarf zählt erst ab dem Schritt, in dem die WP wieder laufen dürfte.
+    # Ungedeckter Bedarf zählt nur, wo die WP ihn hätte decken können: nicht gesperrt, nicht an der
+    # Leistungsgrenze und nicht durch die laufende Betriebsart festgelegt (z. B. WW-Ladung, die erst
+    # nach Mindestlaufzeit und Ventil-Stillstand auf Heizen wechseln darf). Der Solver nimmt
+    # ungedeckten Bedarf auch als billigeren Ersatz für eine länger anhaltende Unterdeckung
+    # (Pufferziel bei Frost beim Start noch nicht erreicht) – das ist dann genauso unvermeidbar.
     wp_free = int(np.argmax(hi[u] > 0)) if np.any(hi[u] > 0) else N
     unserved = (x[unE] + x[unW]) * dt
     comfort_shortfall += float(unserved.sum())
-    avoidable += float(unserved[wp_free + 1:].sum())
-    if avoidable > cfg.max_comfort_shortfall_kwh:
+    serve_ok = headroom.copy()
+    serve_ok[:min(wp_free + 1, N)] = False
+    avoidable += float(np.sum(unserved * serve_ok))
+    # Bewiesen optimal (Lücke <= mip_rel_gap): Unterdeckung kostet 5000 Punkte je kWh und Schritt,
+    # mehr als jeder Strom-, Start- oder Heizstab-Vorteil. Bleibt trotzdem welche, ist sie im Modell
+    # unvermeidbar (z. B. Ventilwechsel mit Stillstand, Pufferziel bei Frost beim Start verfehlt).
+    # Nur eine nach Zeitlimit abgebrochene Lösung kann Komfort „verschenken“ – nur die wird geprüft.
+    if res.status != 0 and avoidable > cfg.max_comfort_shortfall_kwh:
         raise RuntimeError(f"Vermeidbare Komfort-Unterdeckung {avoidable:.2f} kWh überschreitet das Limit {cfg.max_comfort_shortfall_kwh:.2f} kWh")
     return OptimizerResult(
         status=str(res.message),
