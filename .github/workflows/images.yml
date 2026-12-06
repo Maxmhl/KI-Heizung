@@ -2,12 +2,14 @@
 #   ghcr.io/maxmhl/ki-heizung-server:<tag>   (Steuerung)
 #   ghcr.io/maxmhl/ki-heizung-sim:<tag>      (Simulator)
 # Tags: "latest" (main und jeder manuelle Lauf) und der Branch-Name (/ -> -).
-# Manuell starten: GitHub -> Actions -> "Container-Images" -> Run workflow (Branch wählen).
+# Läuft automatisch bei jedem Push auf main (und vorerst claude/truenas-container).
+# Manuell: GitHub -> Actions -> "Container-Images" -> Run workflow (erst sichtbar, wenn die Datei in main ist).
 name: Container-Images
 
 on:
   push:
-    branches: ["main"]
+    # main und, bis alles gemergt ist, der TrueNAS-Branch
+    branches: ["main", "claude/truenas-container"]
   workflow_dispatch:
 
 permissions:
@@ -34,7 +36,7 @@ jobs:
           # main und manuelle Läufe setzen "latest" (das ziehen die TrueNAS-Apps),
           # zusätzlich immer der Branch-Name als eigener Tag.
           branch=$(echo "${GITHUB_REF_NAME}" | tr '/' '-')
-          if [ "${GITHUB_REF_NAME}" = "main" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+          if [ "${GITHUB_REF_NAME}" = "main" ] || [ "${GITHUB_REF_NAME}" = "claude/truenas-container" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             echo "tags=ghcr.io/maxmhl/${{ matrix.name }}:latest,ghcr.io/maxmhl/${{ matrix.name }}:${branch}" >> "$GITHUB_OUTPUT"
           else
             echo "tags=ghcr.io/maxmhl/${{ matrix.name }}:${branch}" >> "$GITHUB_OUTPUT"

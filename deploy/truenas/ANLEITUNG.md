@@ -20,11 +20,12 @@ Voraussetzungen: TrueNAS SCALE 24.10 oder neuer (Apps laufen dort mit Docker), u
 Die Images baut GitHub und legt sie privat in deiner Container-Registry ab
 (`ghcr.io/maxmhl/ki-heizung-server` und `ghcr.io/maxmhl/ki-heizung-sim`).
 
-1. GitHub -> Repository **KI-Heizung** -> **Actions** -> **Container-Images** -> **Run workflow**.
-2. Bei **Use workflow from** den Branch wählen. Bis alles in `main` gemergt ist: `claude/truenas-container`.
-3. Warten, bis beide Jobs grün sind (rund 3 Minuten).
+Das passiert automatisch bei jedem Push auf `main` und, bis alles gemergt ist, auf
+`claude/truenas-container`. Kontrolle: GitHub -> Repository **KI-Heizung** -> **Actions** ->
+**Container-Images**, beide Jobs müssen grün sein (rund 3 Minuten). Sobald der Workflow in
+`main` liegt, kannst du ihn dort auch per **Run workflow** von Hand starten.
 
-Jeder manuelle Lauf und jeder Push auf `main` setzt den Tag `latest`. Den ziehen die Apps.
+Diese Läufe setzen den Tag `latest`. Den ziehen die Apps.
 
 ## 2. Zugang von TrueNAS zur Registry
 
@@ -159,7 +160,8 @@ Zwei Betriebsarten des Simulators, umschaltbar über die Zeile `command`:
 
 ## 6. Aktualisieren
 
-1. Auf GitHub den Workflow **Container-Images** erneut laufen lassen (Schritt 1).
+1. Neuen Stand auf `main` pushen (oder den Workflow **Container-Images** von Hand starten) und
+   warten, bis er grün ist.
 2. In TrueNAS:
 
 ```bash
