@@ -276,6 +276,10 @@ class Service:
                 self.last_plan = None
                 await self._publish_alert(client, f"Optimierung fehlgeschlagen: {exc}")
                 await self._invalidate_current(client)
+            if self.state is None:
+                # Beim Start: sobald die erste Zustandsmeldung da ist, sofort planen
+                await asyncio.sleep(60)
+                continue
             # Zwischen den Neuplanungen jede Minute den aktuellen Schritt nachschieben
             for _ in range(int(step.total_seconds() // 60)):
                 await self._publish_current(client)

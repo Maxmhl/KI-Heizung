@@ -44,6 +44,12 @@ HA-Automationen. Ohne gültigen Plan (`now() >= valid_until`) läuft der Fallbac
 * **Entity-IDs** für Hausverbrauch, Batterie-SoC, PV-Leistung und WP-Strom sind Helfer
   (`input_text.ki_heizung_entity_*`) und in der HA-Oberfläche einstellbar.
 
+## Betrieb auf TrueNAS
+
+Steuerung und Simulator laufen als zwei Custom Apps auf TrueNAS SCALE. Images baut der
+Workflow **Container-Images** (GitHub Actions) nach `ghcr.io/maxmhl/`. Schritt-für-Schritt
+mit allen Befehlen: [deploy/truenas/ANLEITUNG.md](deploy/truenas/ANLEITUNG.md).
+
 ## MQTT-Topics
 
 | Topic | Richtung | Inhalt |

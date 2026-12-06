@@ -1,0 +1,17 @@
+# TrueNAS SCALE -> Apps -> Discover Apps -> ⋮ -> "Install via YAML"
+# Name: ki-heizung
+# Vorher: Ordner /mnt/tank/apps/ki-heizung/data anlegen und config.yaml hineinlegen
+# ("tank" durch den Namen deines Pools ersetzen).
+#
+# Der Server verbindet sich nur nach außen (MQTT-Broker von Home Assistant, Open-Meteo,
+# HA-WebSocket für die PV-Prognose). Er braucht keine eigenen Ports.
+services:
+  ki-heizung:
+    image: ghcr.io/maxmhl/ki-heizung-server:latest
+    container_name: ki-heizung
+    restart: unless-stopped
+    environment:
+      TZ: Europe/Berlin
+    volumes:
+      - /mnt/tank/apps/ki-heizung/config.yaml:/app/config.yaml:ro
+      - /mnt/tank/apps/ki-heizung/data:/app/data
