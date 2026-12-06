@@ -1,0 +1,201 @@
+# Standard-Anlage des Simulators ("Wahrheit"). Szenarien überschreiben einzelne Werte.
+# Die Werte weichen absichtlich etwas von server/config.example.yaml ab: Der Server
+# kennt das Haus nur ungefähr, genau wie in echt.
+
+zeitzone: Europe/Berlin
+ort: {lat: 48.14, lon: 11.58}
+
+tarif:
+  base_price_ct: 24.0
+  windows:
+    - {start: "02:00", end: "06:00", price_ct: 18.0}
+    - {start: "12:00", end: "16:00", price_ct: 18.0}
+  einspeisung_ct: 8.0
+  holz_ct_je_kwh: 7.0          # Brennstoffpreis je kWh Holz (nicht Wärme)
+
+# --------------------------------------------------------------- Wärmepumpen
+waermepumpe:
+  einheiten: 2                 # Newntide R290 Master/Slave
+  nenn_kw: 16.0                # thermisch bei A7/W35
+  kapazitaet_steigung: 0.018   # Anteil je K Außentemperatur unter/über 7 °C
+  min_modulation: 0.30         # kleinste Leistung je Einheit (Anteil von nenn_kw)
+  durchfluss_kg_s: 0.76        # je Einheit (~2,75 m³/h, 5 K bei 16 kW)
+  guetegrad: 0.48              # Carnot-Gütegrad
+  abtau_faktor: 0.92           # COP-Abschlag zwischen -7 und +4 °C
+  vorlauf_max: 70.0            # R290 schafft hohe Vorläufe
+  hysterese_k: 5.0             # Heizen: Wiederanlauf, wenn Rücklauf < Soll - 5 K
+  stopp_abstand_k: 2.0         # Heizen: Stopp, wenn Rücklauf >= Soll - 2 K
+  ww_hysterese_k: 5.0          # Warmwasser: Start bei WW-Fühler < Soll - 5 K
+  ww_einheiten: 1              # Warmwasser lädt nur der Master
+  min_aus_min: 5               # Wiederanlaufsperre des Verdichters
+  min_lauf_min: 5
+  slave_verzoegerung_min: 10   # Slave startet, wenn der Master so lange an der Grenze ist
+  standby_kw: 0.015            # je Einheit
+  pumpe_kw: 0.06               # Umwälzpumpe je laufender Einheit
+  # Annahme: Coils 0/1 (Unit aus) schalten auch die WW-Funktion ab.
+  ww_braucht_freigabe: true
+
+# --------------------------------------------------------------- Speicher
+puffer:
+  anzahl: 3
+  volumen_l: 1000
+  knoten_je_puffer: 6          # feiner als die 3 Fühler, gegen numerische Durchmischung
+  verlust_w_je_k: 2.5          # je Puffer
+  raum_temp: 15.0              # Heizungskeller
+  start: [[55, 50, 45], [44, 40, 36], [34, 31, 29]]
+
+warmwasser:
+  volumen_l: 800
+  knoten: 8
+  fuehler_oben: 1              # Knoten (0 = ganz oben)
+  fuehler_unten: 6
+  wp_fuehler: 3                # eigener WW-Fühler der Newntide
+  wendel_knoten: [4, 5, 6, 7]  # WP-Wärmetauscher unten
+  wendel_ua_kw_k: 1.8
+  heizstab_kw: 2.0
+  heizstab_knoten: 3
+  heizstab_thermostat: 75.0    # Thermostat/STB im Heizstab
+  verlust_w_je_k: 2.2
+  kaltwasser: 12.0
+  start: [52, 46]              # oben, unten
+
+# --------------------------------------------------------------- Haus
+haus:
+  soll: 21.0
+  komfort_toleranz_k: 0.5      # darunter zählt es als Komfortverletzung
+  heizgrenze: 16.0             # wie HA: Pumpen aus ab 16 °C außen
+  heizkreise:
+    - name: hk1
+      bezeichnung: "Erdgeschoss (Fußboden)"
+      ua_kw_k: 0.18            # Transmission + Lüftung
+      c_luft_kwh_k: 0.35
+      c_masse_kwh_k: 9.0
+      h_luft_masse_kw_k: 2.5
+      emitter: {q_nenn_kw: 7.0, vorlauf: 35, ruecklauf: 28, raum: 20, exponent: 1.1, anteil_masse: 0.7}
+      heizkurve: {fusspunkt: 22, steigung: 0.37, max: 36}   # Mischer: Vorlauf = fuss + steigung*(20-Ta)
+      fenster_m2: 6.0
+      thermostat: offen        # offen = Ventile ganz auf (Regelung über Vorlauf)
+      start: 21.0
+    - name: hk2
+      bezeichnung: "Obergeschoss (Heizkörper)"
+      ua_kw_k: 0.15
+      c_luft_kwh_k: 0.3
+      c_masse_kwh_k: 6.0
+      h_luft_masse_kw_k: 2.0
+      emitter: {q_nenn_kw: 7.5, vorlauf: 55, ruecklauf: 45, raum: 20, exponent: 1.3, anteil_masse: 0.2}
+      heizkurve: {fusspunkt: 25, steigung: 0.9, max: 55}
+      fenster_m2: 4.0
+      thermostat: p_regler     # Thermostatventile, P-Band 1 K
+      start: 21.0
+    - name: hk3
+      bezeichnung: "Anbau (Fußboden)"
+      ua_kw_k: 0.09
+      c_luft_kwh_k: 0.2
+      c_masse_kwh_k: 4.0
+      h_luft_masse_kw_k: 1.2
+      emitter: {q_nenn_kw: 3.5, vorlauf: 35, ruecklauf: 28, raum: 20, exponent: 1.1, anteil_masse: 0.7}
+      heizkurve: {fusspunkt: 22, steigung: 0.37, max: 36}
+      fenster_m2: 3.0
+      thermostat: offen
+      start: 21.0
+
+# --------------------------------------------------------------- Holz
+holz:
+  nenn_kw: 15.0                # Fröling S9 in den Puffer
+  abbrand_kwh: 50.0            # Wärme je Abbrand
+  anheizen_min: 20
+  ausbrand_min: 40
+  vorlauf: 80.0
+  ruecklaufanhebung: 60.0
+  wirkungsgrad: 0.9
+  # Simulierter Mensch: reagiert auf "Ofen anheizen"
+  reaktion_wahrscheinlichkeit: 0.9
+  reaktion_verzoegerung_min: [10, 40]
+  vorbereitung_min: 15         # Status "Vorbereitung" (holz_sperre) vor dem Anheizen
+  nur_wenn_anwesend: true
+  spontan: []                  # feste Abbrände, z. B. [{tag: 2, uhrzeit: "18:00"}]
+
+# --------------------------------------------------------------- Bewohner
+bewohner:
+  personen:
+    - {name: A, weg_werktags: ["07:15", "17:00"], dusche: "06:30", dusche_we: "08:30"}
+    - {name: B, weg_werktags: ["07:45", "16:30"], dusche: "07:00", dusche_we: "09:00"}
+    - {name: C, weg_werktags: ["07:30", "13:30"], dusche: "19:30", dusche_we: "19:30"}
+    - {name: D, weg_werktags: null, dusche: "21:00", dusche_we: "21:00"}
+  dusche_wahrscheinlichkeit: 0.85
+  dusche_min: [6, 11]
+  dusche_l_min: 8.0
+  dusche_temp: 40.0
+  streuung_min: 20
+  kleinzapfungen_je_tag: 8     # Küche, Händewaschen: 1-2 min, 5 l/min, 45 °C
+  wanne_wochentag: 6           # Sonntag Badewanne (null = nie)
+  wanne_l: 140
+  waerme_je_person_w: 80
+  # Haushalt-Agent: 5 Personen (2 Erwachsene, 3 Teenager) mit zufälligem, aber
+  # reproduzierbarem Alltag (Seed = wetter.seed). Ersetzt die festen "personen" oben, wenn aktiv.
+  haushalt:
+    aktiv: true
+    personen:
+      - {name: Papa, rolle: erwachsen, weg: ["06:45", "17:15"], homeoffice: 0.3, dusche: morgens}
+      - {name: Mama, rolle: erwachsen, weg: ["07:45", "13:30"], homeoffice: 0.2, dusche: abends}
+      - {name: Lena, rolle: teen, weg: ["07:10", "15:30"]}
+      - {name: Tim, rolle: teen, weg: ["07:10", "13:15"], sport: [1, 3]}
+      - {name: Mia, rolle: teen, weg: ["07:10", "13:15"]}
+    wahrscheinlichkeiten:      # je Tag bzw. Gelegenheit
+      party: 0.6               # je Teenager freitags/samstags
+      teen_morgens: 0.45
+      teen_abends: 0.3         # freitags/samstags 1,7-fach
+      krank: 0.03
+      gaeste: 0.15             # je Wochenendtag
+      ausflug: 0.08            # je Wochenende, ganze Familie weg
+      wanne_sonntag: 0.4
+      stosslueften: 0.55       # je Heizkreis und Tag
+      bad_lueften: 0.4         # nach jeder Dusche
+      kochen_lueften: 0.3
+      kippfenster_vergessen: 0.1
+      thermostat_hoch: 0.1
+      holz_spontan: 0.25       # je Wochenendabend, nur unter 3 °C
+
+# --------------------------------------------------------------- Strom
+strom:
+  pv_kwp: 24.9
+  pv_performance: 0.85
+  pv_neigungsgewinn: 1.15
+  grundlast_kw: 0.35
+  anwesend_kw: 0.12            # je anwesender Person
+  kochen_kw: 2.2               # 11:30-12:30 und 18:00-19:00, wenn jemand da ist
+  geraete_je_tag: 2            # Waschmaschine/Spülmaschine à 1,8 kW für 1,5 h
+  batterie_kwh: 30.0
+  batterie_kw: 10.0
+  batterie_min_soc: 0.10
+  batterie_wirkungsgrad: 0.95
+  batterie_start_soc: 0.5
+
+# --------------------------------------------------------------- Wetter
+wetter:
+  typ: synthetisch             # synthetisch | csv | openmeteo_archiv | openmeteo_live
+  tagesmittel: [2, 1, -1, -3, 0, 3, 4]   # °C je Tag, wird wiederholt
+  amplitude: 4.0
+  bewoelkung: [0.8, 0.6, 0.3, 0.2, 0.7, 0.9, 0.5]
+  seed: 1
+  prognose_fehler_k: 0.6       # Fehler der Temperaturprognose (wächst mit der Vorlaufzeit)
+  prognose_fehler_solar: 0.25
+
+# --------------------------------------------------------------- Home Assistant
+ha:
+  puffer_max: 85
+  notkuehlung: 88
+  heizstab_max: 80
+  frost_raum: 12
+  frost_puffer: 8
+  wp_vorlauf_max: 55
+  holz_sperre_h: 4
+  legionellen_letzte_tage: 3   # so lange liegt der letzte 60-°C-Hub zu Simulationsbeginn zurück
+
+# --------------------------------------------------------------- KI-Server im Zeitraffer
+server:
+  config: ../server/config.example.yaml   # relativ zu sim/ oder absolut
+  neuplanen_min: 60            # echter Server: 15; im Zeitraffer seltener (Rechenzeit)
+  horizont_h: 24               # echter Server: 48
+  zeitlimit_s: 10
+  ww_profil: vorgelernt        # vorgelernt (4 Wochen Duschprofil) | lernen (leer starten)

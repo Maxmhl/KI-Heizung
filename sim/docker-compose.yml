@@ -1,0 +1,22 @@
+# Testumgebung für den Live-Betrieb: Broker + KI-Server + Simulator.
+#   docker compose up        -> Simulator spielt HA (Modus mqtt), Web-Oberfläche auf :8090
+# Für Modus "ha" stattdessen ein Test-HA mit dem Paket an denselben Broker hängen und
+#   command: ["live", "ha", "--host", "mosquitto"]
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    command: ["mosquitto", "-c", "/mosquitto-no-auth.conf"]
+    ports: ["1883:1883"]
+  server:
+    build: ../server
+    command: ["python", "-m", "ki_heizung.service", "--config", "/app/config.yaml"]
+    volumes:
+      - ./live/server-config.yaml:/app/config.yaml:ro
+    depends_on: [mosquitto]
+  sim:
+    build:
+      context: ..
+      dockerfile: sim/Dockerfile
+    command: ["live", "mqtt", "--host", "mosquitto"]
+    ports: ["8090:8090"]
+    depends_on: [mosquitto, server]

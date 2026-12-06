@@ -2,6 +2,7 @@ pyproject.toml
 ki_heizung/__init__.py
 ki_heizung/buffer.py
 ki_heizung/dhw.py
+ki_heizung/ha_api.py
 ki_heizung/learning.py
 ki_heizung/optimizer.py
 ki_heizung/planner.py
@@ -15,8 +16,12 @@ ki_heizung.egg-info/dependency_links.txt
 ki_heizung.egg-info/requires.txt
 ki_heizung.egg-info/top_level.txt
 tests/test_buffer.py
+tests/test_dhw.py
+tests/test_learning.py
 tests/test_optimizer.py
 tests/test_planner.py
+tests/test_pv.py
 tests/test_rc_model.py
 tests/test_service.py
 tests/test_tariff.py
+tests/test_weather.py

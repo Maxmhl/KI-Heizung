@@ -1,0 +1,14 @@
+name: Sommer
+beschreibung: Juli, keine Raumheizung, nur Warmwasser und PV; Legionellen-Hub fällig
+start: 2026-07-13T00:00
+tage: 4
+anlage:
+  wetter:
+    tagesmittel: [19, 21, 23, 20]
+    amplitude: 7
+    bewoelkung: [0.2, 0.1, 0.3, 0.7]
+    seed: 5
+  puffer:
+    start: [[40, 38, 35], [34, 32, 30], [28, 26, 25]]
+  ha:
+    legionellen_letzte_tage: 6.5

@@ -1,0 +1,12 @@
+name: Kältewelle
+beschreibung: Drei Tage strenger Frost bis -15 °C, klar; prüft Leistungsgrenze der Kaskade und Komfort
+start: 2026-02-02T00:00
+tage: 3
+anlage:
+  wetter:
+    tagesmittel: [-8, -12, -10]
+    amplitude: 6
+    bewoelkung: [0.1, 0.0, 0.2]
+    seed: 3
+  puffer:
+    start: [[50, 46, 42], [40, 37, 34], [32, 30, 28]]

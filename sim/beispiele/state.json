@@ -1,0 +1,278 @@
+{
+ "sim_time": "2026-01-14T07:10:00+01:00",
+ "start": "2026-01-14T00:00:00+01:00",
+ "end": "2026-01-15T00:00:00+01:00",
+ "scenario": "Schnelltest",
+ "controller": "ki",
+ "outdoor": -0.13,
+ "solar_wm2": 2.4,
+ "buffer": [
+  [
+   51.37,
+   51.37,
+   50.95
+  ],
+  [
+   50.46,
+   48.9,
+   47.9
+  ],
+  [
+   47.93,
+   47.93,
+   46.83
+  ]
+ ],
+ "buffer_temps_nodes": [
+  51.37,
+  51.37,
+  51.37,
+  51.37,
+  51.26,
+  50.95,
+  50.46,
+  49.84,
+  49.19,
+  48.61,
+  48.17,
+  47.9,
+  47.93,
+  47.93,
+  47.93,
+  47.93,
+  47.93,
+  46.83
+ ],
+ "dhw": {
+  "top": 50.0,
+  "bottom": 34.85,
+  "nodes": [
+   50.8,
+   50.0,
+   48.83,
+   47.56,
+   45.83,
+   42.41,
+   34.85,
+   22.39
+  ],
+  "rod": false,
+  "rod_kw": 0.0,
+  "draw_kw": 0.0,
+  "shower": false,
+  "t_delivered": null,
+  "wp_setpoint": 52.0
+ },
+ "heatpumps": [
+  {
+   "id": "wp1",
+   "unit": "master",
+   "on": true,
+   "mode": "puffer",
+   "p_el": 5.98,
+   "p_th": 13.95,
+   "flow": 51.2,
+   "ret": 46.9,
+   "cop": 2.33,
+   "starts": 3
+  },
+  {
+   "id": "wp2",
+   "unit": "slave",
+   "on": true,
+   "mode": "puffer",
+   "p_el": 5.98,
+   "p_th": 13.95,
+   "flow": 51.2,
+   "ret": 46.9,
+   "cop": 2.33,
+   "starts": 3
+  }
+ ],
+ "heatpump": {
+  "mode": "puffer",
+  "p_el": 11.96,
+  "p_th": 27.89,
+  "cop": 2.33,
+  "flow_setpoint": 55,
+  "enable": true,
+  "dhw_enable": true
+ },
+ "wood": {
+  "status": "Aus",
+  "p_th": 0.0,
+  "burns": 0,
+  "planned": null
+ },
+ "circuits": [
+  {
+   "id": "hk1",
+   "name": "Erdgeschoss (Fußboden)",
+   "pump": true,
+   "flow": 29.4,
+   "ret": 25.7,
+   "mixer": 29.4,
+   "p_th": 3.77,
+   "m_kg_s": 0.035,
+   "rooms": [
+    {
+     "id": "hk1_raum",
+     "name": "Erdgeschoss (Fußboden)",
+     "t": 20.85,
+     "t_mass": 20.94,
+     "target": 21.0,
+     "valve": 1.0,
+     "thermostat": "offen",
+     "window_open": false,
+     "radiators": [
+      {
+       "id": "hk1_hf",
+       "type": "fussboden",
+       "p_th": 3.77,
+       "p_nenn": 7.0
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "hk2",
+   "name": "Obergeschoss (Heizkörper)",
+   "pump": true,
+   "flow": 43.1,
+   "ret": 29.9,
+   "mixer": 43.1,
+   "p_th": 2.92,
+   "m_kg_s": 0.032,
+   "rooms": [
+    {
+     "id": "hk2_raum",
+     "name": "Obergeschoss (Heizkörper)",
+     "t": 21.2,
+     "t_mass": 20.6,
+     "target": 21.0,
+     "valve": 0.3,
+     "thermostat": "p_regler",
+     "window_open": false,
+     "radiators": [
+      {
+       "id": "hk2_hf",
+       "type": "heizkoerper",
+       "p_th": 2.92,
+       "p_nenn": 7.5
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "hk3",
+   "name": "Anbau (Fußboden)",
+   "pump": true,
+   "flow": 29.4,
+   "ret": 25.8,
+   "mixer": 29.4,
+   "p_th": 1.83,
+   "m_kg_s": 0.017,
+   "rooms": [
+    {
+     "id": "hk3_raum",
+     "name": "Anbau (Fußboden)",
+     "t": 21.06,
+     "t_mass": 21.12,
+     "target": 21.0,
+     "valve": 1.0,
+     "thermostat": "offen",
+     "window_open": false,
+     "radiators": [
+      {
+       "id": "hk3_hf",
+       "type": "fussboden",
+       "p_th": 1.83,
+       "p_nenn": 3.5
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "pv": {
+  "p": 0.06
+ },
+ "battery": {
+  "soc": 10.0,
+  "p": -0.0
+ },
+ "house_kw": 12.91,
+ "base_kw": 0.83,
+ "grid_kw": 12.85,
+ "price_ct": 24.0,
+ "persons_home": 4,
+ "plan_step": {
+  "start": "2026-01-14T07:00:00+01:00",
+  "wp_enable": true,
+  "wp_mode": "warmwasser",
+  "wp_power_kw": 10.1,
+  "wp_flow_setpoint": 57.0,
+  "circuit_flow_setpoint": 46.1,
+  "buffer_target": 47.9,
+  "dhw_target": 52.0,
+  "dhw_wp_target": 52.0,
+  "heater_rod": false,
+  "price_ct": 24.0,
+  "lern_offset_k": 0.0,
+  "valid_until": "2026-01-14T07:20:00+01:00",
+  "model_version": "rc-0.1"
+ },
+ "safety": {
+  "mode": "ki",
+  "plan_valid": true,
+  "locks": {
+   "holz": false,
+   "uebertemperatur": false,
+   "sensoren_ok": true,
+   "ich_heize_an": false
+  },
+  "server_online": true,
+  "faults": []
+ },
+ "kpi": {
+  "time": "2026-01-14T07:10:00+01:00",
+  "tage": 0.299,
+  "strom_kwh": 39.11,
+  "wp_strom_kwh": 39.11,
+  "waerme_kwh": 98.0,
+  "waerme_ww_kwh": 0.0,
+  "scop": 2.51,
+  "heizstab_kwh": 0.0,
+  "holz_kwh": 0.0,
+  "heizkreise_kwh": 63.5,
+  "zapfung_kwh": 5.21,
+  "netz_kwh": 34.51,
+  "einspeisung_kwh": 0.0,
+  "pv_kwh": 0.01,
+  "pv_eigen_kwh": 0.01,
+  "haus_kwh": 45.92,
+  "kosten_eur": 6.57,
+  "strom_heizung_eur": 5.74,
+  "holz_eur": 0.0,
+  "wp_starts": 6,
+  "komfort_raum_kh": 0.0,
+  "ueberheizung_kh": 0.0,
+  "komfort_ww_min": 0.0,
+  "kalte_duschen": 0,
+  "legionellen_huebe": 0,
+  "puffer_max_c": 54.9,
+  "ki_anteil": 0.998,
+  "gesamt_eur": 6.57,
+  "controller": "ki",
+  "szenario": "Schnelltest",
+  "planungen": 8,
+  "rechenzeit_s_mittel": 10.01,
+  "planfehler": 0,
+  "ofen_nachrichten": 0,
+  "erkannte_zapfungen": 1,
+  "holz_abbraende": 0
+ },
+ "log": []
+}
