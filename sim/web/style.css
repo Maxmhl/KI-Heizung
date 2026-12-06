@@ -24,6 +24,7 @@ h1 { margin: 0; font-size: 22px; }
 .btns { display: flex; gap: 8px; flex-wrap: wrap; }
 .btn { min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--btn-line); background: var(--btn); color: var(--text); font-weight: 600; font-size: 14px; font-family: inherit; cursor: pointer; }
 .btn:hover { border-color: #4a5563; }
+a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .btn:focus-visible, select:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--cool); outline-offset: 2px; }
 .btn.primary { background: var(--hot); border-color: var(--hot); color: #1b1208; }
 .btn.left { text-align: left; }

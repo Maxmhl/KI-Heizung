@@ -5,7 +5,7 @@ API liest Schnappschüsse unter einer Sperre. Zeitraffer ``speed`` = Simulations
 sekunden je echter Sekunde; 0 = so schnell wie möglich.
 
 Endpunkte (Details: sim/SCHNITTSTELLE.md):
-GET  /api/info, /api/state, /api/history?hours=, /api/plan, /api/kpi, /api/compare
+GET  /api/info, /api/state, /api/history?hours=, /api/plan, /api/kpi, /api/compare, /api/export?hours=
 POST /api/control, /api/event, /api/compare
 WS   /api/ws   (Schnappschuss etwa zweimal je Sekunde)
 """
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 import logging
 import queue
 import threading
@@ -23,6 +24,7 @@ from typing import Any
 from aiohttp import WSMsgType, web
 
 from .config import SZENARIO_DIR, SIM_DIR, load_scenario
+from .export import Recorder, export_sim
 from .sim import Simulation
 
 _LOGGER = logging.getLogger("ki_sim.web")
@@ -61,11 +63,14 @@ class SimRunner:
     """
 
     def __init__(self, scenario: str | None = None, controller: str | None = None, speed: float = 60,
-                 factory: Any = None) -> None:
+                 factory: Any = None, data_dir: str | Path | None = None,
+                 server_data_dir: str | Path | None = None) -> None:
         self.lock = threading.RLock()
+        self.data_dir = Path(data_dir) if data_dir else None
+        self.server_data_dir = Path(server_data_dir) if server_data_dir else None
         self.scenario_name = scenario or "winterwoche"
         self.factory = factory or (lambda name, ctl: Simulation(load_scenario(name), ctl, scenario_id=name))
-        self.sim = self.factory(self.scenario_name, controller)
+        self.sim = self._attach(self.factory(self.scenario_name, controller))
         self.live = factory is not None  # Live-Betrieb: Echtzeit, kein Szenario-/Tempowechsel
         self.running = False
         self.speed = speed
@@ -76,6 +81,12 @@ class SimRunner:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="sim", daemon=True)
         self._thread.start()
+
+    def _attach(self, sim: Simulation) -> Simulation:
+        if self.data_dir is not None:
+            sim.recorder = Recorder(self.data_dir, sim)
+            _LOGGER.info("Aufzeichnung nach %s", sim.recorder.dir)
+        return sim
 
     def call(self, fn: Any) -> Future:
         """fn(runner) im Simulations-Thread ausführen."""
@@ -136,7 +147,7 @@ class SimRunner:
     def reset(self, scenario: str | None = None, controller: str | None = None) -> None:
         self.scenario_name = scenario or self.scenario_name
         listeners = self.sim.listeners
-        self.sim = self.factory(self.scenario_name, controller or self.sim.controller)
+        self.sim = self._attach(self.factory(self.scenario_name, controller or self.sim.controller))
         self.sim.listeners.extend(listeners)
         self.running = self.live
 
@@ -309,6 +320,20 @@ async def h_event(req: web.Request) -> web.Response:
     return web.json_response({"ok": True, "message": msg})
 
 
+async def h_export(req: web.Request) -> web.Response:
+    """ZIP mit Verlauf (CSV/JSONL), Plänen, Protokoll, Kennzahlen, Anlage; ?hours=48 begrenzt."""
+    try:
+        hours = float(req.query.get("hours", 0)) or None
+    except ValueError:
+        raise web.HTTPBadRequest(text="hours muss eine Zahl sein")
+    with_server = req.query.get("server", "1") != "0"
+    r = _runner(req)
+    data = await _in_sim(req, lambda r: export_sim(r.sim, hours, r.server_data_dir if with_server else None))
+    name = f"ki-sim_{r.sim.scenario_id}_{r.sim.controller}_{r.sim.now:%Y%m%d-%H%M}.zip"
+    return web.Response(body=data, content_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 async def h_compare_get(req: web.Request) -> web.Response:
     return web.json_response(_runner(req).compare)
 
@@ -385,6 +410,7 @@ def make_app(runner: SimRunner) -> web.Application:
     app.router.add_get("/api/plan", h_plan)
     app.router.add_get("/api/kpi", h_kpi)
     app.router.add_get("/api/compare", h_compare_get)
+    app.router.add_get("/api/export", h_export)
     app.router.add_post("/api/control", h_control)
     app.router.add_post("/api/event", h_event)
     app.router.add_post("/api/compare", h_compare_post)
@@ -407,8 +433,9 @@ def make_app(runner: SimRunner) -> web.Application:
 
 
 def serve(host: str = "0.0.0.0", port: int = 8090, scenario: str | None = None, controller: str | None = None,
-          speed: float = 60, runner: SimRunner | None = None) -> None:
-    runner = runner or SimRunner(scenario, controller, speed)
+          speed: float = 60, runner: SimRunner | None = None, data_dir: str | None = None,
+          server_data_dir: str | None = None) -> None:
+    runner = runner or SimRunner(scenario, controller, speed, data_dir=data_dir, server_data_dir=server_data_dir)
     _LOGGER.info("Simulator-API auf http://%s:%d/ (Szenario %s)", host, port, runner.scenario_name)
     web.run_app(make_app(runner), host=host, port=port, print=None)
 

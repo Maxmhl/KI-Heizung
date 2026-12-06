@@ -30,3 +30,44 @@ def test_api_roundtrip():
         runner.stop()
 
     asyncio.run(run())
+
+
+def test_export_zip_and_recording(tmp_path):
+    import io
+    import zipfile
+
+    from ki_sim.export import export_dir, latest_run
+
+    async def run():
+        runner = SimRunner("schnelltest", "fallback", speed=0, data_dir=tmp_path)
+        async with TestClient(TestServer(make_app(runner))) as c:
+            await c.post("/api/control", json={"action": "step", "minutes": 180})
+            r = await c.get("/api/export?hours=2")
+            assert r.status == 200 and r.headers["Content-Type"] == "application/zip"
+            z = zipfile.ZipFile(io.BytesIO(await r.read()))
+            names = set(z.namelist())
+            assert {"verlauf.csv", "verlauf.jsonl", "plaene.jsonl", "kpi.json", "anlage.yaml", "LIESMICH.txt"} <= names
+            rows = z.read("verlauf.csv").decode().splitlines()
+            assert rows[0].startswith("t,") and 20 <= len(rows) <= 26  # 2 h à 5 min + Kopf
+        runner.stop()
+
+    asyncio.run(run())
+    run_dir = latest_run(tmp_path)
+    z = zipfile.ZipFile(io.BytesIO(export_dir(run_dir)))
+    assert len(z.read("verlauf.jsonl").decode().splitlines()) >= 36
+
+
+def test_ki_plans_are_exported():
+    from datetime import timedelta
+
+    from ki_sim.config import load_scenario
+    from ki_sim.export import export_sim
+    from ki_sim.sim import Simulation
+    import io
+    import zipfile
+
+    sim = Simulation(load_scenario("schnelltest", tage=0.1), "ki")
+    sim.anlage["server"]["horizont_h"] = 6
+    sim.run(until=sim.start + timedelta(minutes=10))
+    z = zipfile.ZipFile(io.BytesIO(export_sim(sim)))
+    assert z.read("plaene.jsonl").decode().count("\n") >= 1

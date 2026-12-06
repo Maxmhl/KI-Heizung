@@ -45,6 +45,19 @@ pytest
 * **Live `ha`**: Simulator ist nur die Anlage und meldet alle Entities des Pakets per
   MQTT-Discovery an ein Test-HA. Dort laufen das echte Paket und der Server.
 
+## Messdaten exportieren (zur Auswertung)
+
+* **Im Browser:** Knopf "Daten exportieren" oder `http://<host>:8090/api/export` (optional
+  `?hours=48`). Ergebnis ist eine ZIP mit `verlauf.csv` (alle 5 Simulationsminuten: Puffer,
+  Warmwasser, Räume, WP-Strom/-Wärme/COP, PV, Akku, Netz, Preis, wer schaltet), allen KI-Plänen
+  mit Begründungen, Protokoll, Kennzahlen, Anlagenparametern und einer `LIESMICH.txt`. Diese ZIP
+  kannst du direkt Claude geben.
+* **Dauerhaft aufzeichnen:** `--daten DIR` (oder Umgebungsvariable `KI_SIM_DATEN`) bei `web` und
+  `live`. Jeder Lauf bekommt einen eigenen Ordner und übersteht Neustarts; der Export nimmt dann
+  den ganzen Verlauf von der Platte. Mit `--server-daten` (`KI_SIM_SERVER_DATEN`) kommt die
+  Rohdatei `state.jsonl` des KI-Servers mit in die ZIP.
+* **Ohne laufenden Simulator:** `python -m ki_sim export --daten DIR [--stunden 48] --aus export.zip`.
+
 ## Szenarien
 
 `sim/szenarien/*.yaml` überschreiben `ki_sim/anlage.yaml` und können zeitgesteuerte Ereignisse

@@ -144,7 +144,7 @@ def apply_command(sim: Simulation, eid: str, payload: str) -> None:
 
 
 def live(mode: str, mqtt_cfg: dict[str, Any], scenario: str | None = None, port: int = 8090,
-         weather: str = "openmeteo_live") -> None:
+         weather: str = "openmeteo_live", data_dir: str | None = None, server_data_dir: str | None = None) -> None:
     if mode not in ("mqtt", "ha"):
         raise ValueError("mode muss 'mqtt' oder 'ha' sein")
     import aiomqtt
@@ -159,9 +159,10 @@ def live(mode: str, mqtt_cfg: dict[str, Any], scenario: str | None = None, port:
         sc.tage = 3650
         if weather:
             sc.anlage["wetter"]["typ"] = weather
-        return Simulation(sc, "ki", with_server=False, ha_logic=(mode == "mqtt"))
+        return Simulation(sc, "ki", with_server=False, ha_logic=(mode == "mqtt"), scenario_id=name)
 
-    runner = SimRunner(scenario or "winterwoche", "ki", speed=1, factory=factory)
+    runner = SimRunner(scenario or "winterwoche", "ki", speed=1, factory=factory, data_dir=data_dir,
+                       server_data_dir=server_data_dir)
     runner.running = True
 
     async def main() -> None:
@@ -222,6 +223,7 @@ def live(mode: str, mqtt_cfg: dict[str, Any], scenario: str | None = None, port:
                             sim.current_step = json.loads(raw)
                         elif topic == f"{prefix}/plan":
                             sim.external_plan = json.loads(raw)
+                            sim.record_plan(sim.external_plan)
                         elif topic == f"{prefix}/notify":
                             sim.notify(json.loads(raw))
 

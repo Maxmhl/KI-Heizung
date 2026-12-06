@@ -460,6 +460,7 @@ function initControls() {
   }, v ? v + '×' : 'max')));
   $('btnRun').onclick = () => control({ action: state.snap?.running ? 'pause' : 'start' }, state.snap?.running ? 'Pause' : 'Start');
   $('btnStep').onclick = () => control({ action: 'step' });
+  $('btnExport').href = API + '/api/export';
   $('btnReset').onclick = () => { if (confirm('Simulation auf den Anfang des Szenarios zurücksetzen?')) control({ action: 'reset' }, 'Zurückgesetzt'); };
   $('scenario').onchange = (e) => control({ scenario: e.target.value }, 'Szenario gewählt: ' + e.target.selectedOptions[0].text);
   $('controller').onchange = (e) => control({ controller: e.target.value });
