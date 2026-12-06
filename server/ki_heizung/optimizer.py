@@ -57,7 +57,7 @@ class OptimizerConfig:
     cost_weight: float = 1.0  # Punkte je ct
     start_penalty: float = 100.0  # Punkte je Kompressorstart (Verschleiß, Anlaufverluste)
     rod_kw: float = 0.0  # 0 = kein Heizstab im Optimierer
-    rod_penalty_per_kwh: float = 0.0  # Zusatzpunkte je kWh Heizstab: nur Reserve, wenn die WP nicht kann
+    rod_penalty_per_kwh: float = 150.0  # Zusatzpunkte je kWh Heizstab: nur Reserve, wenn die WP nicht kann
     rod_target: str = "buffer"  # "buffer" oder "dhw"
     buffer_loss_per_h: float = 0.003  # Anteil je Stunde
     dhw_loss_per_h: float = 0.01
