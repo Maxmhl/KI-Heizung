@@ -20,7 +20,7 @@ timedatectl set-timezone Europe/Berlin 2>/dev/null || ln -sf /usr/share/zoneinfo
 
 echo "== Benutzer und Ordner"
 id "$USR" >/dev/null 2>&1 || useradd --system --home "$VAR" --shell /usr/sbin/nologin "$USR"
-install -d -o "$USR" -g "$USR" "$VAR" "$VAR/steuerung" "$VAR/sim" "$REPO/sim/runs"
+install -d -o "$USR" -g "$USR" "$VAR" "$VAR/steuerung" "$VAR/sim" "$VAR/sim-aufzeichnung" "$REPO/sim/runs"
 install -d -m 750 -g "$USR" "$ETC"
 
 echo "== Python-Umgebung ($VENV)"
@@ -109,6 +109,8 @@ Requires=mosquitto.service
 User=$USR
 WorkingDirectory=$REPO/sim
 Environment=PYTHONUNBUFFERED=1 TZ=Europe/Berlin
+# Dauerhafte Aufzeichnung je Lauf (übersteht Neustarts) und Server-Daten für "Daten exportieren"
+Environment=KI_SIM_DATEN=$VAR/sim-aufzeichnung KI_SIM_SERVER_DATEN=$VAR/sim
 EnvironmentFile=$ETC/sim.env
 ExecStart=$VENV/bin/python -m ki_sim \$SIM_ARGS
 Restart=always

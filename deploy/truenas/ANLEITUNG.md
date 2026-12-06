@@ -22,6 +22,7 @@ Ablage im Container:
 | `/etc/ki-heizung/sim-server.yaml` | Konfiguration des Sim-KI-Servers (passt schon) |
 | `/etc/ki-heizung/sim.env` | Startbefehl des Simulators |
 | `/var/lib/ki-heizung/steuerung`, `/var/lib/ki-heizung/sim` | gelernte Daten |
+| `/var/lib/ki-heizung/sim-aufzeichnung` | Aufzeichnung des Simulators (für „Daten exportieren“) |
 | `/opt/ki-heizung/sim/runs` | Ergebnisse der Simulationsläufe |
 
 ## 1. Container auf TrueNAS anlegen
@@ -118,6 +119,16 @@ sudo -u ki-heizung /opt/ki-heizung/venv/bin/python -m ki_sim vergleich winterwoc
 ```
 
 Ergebnisse landen in `/opt/ki-heizung/sim/runs`.
+
+Messdaten exportieren: in der Web-Oberfläche **Daten exportieren** (ZIP mit Verlauf,
+KI-Plänen, Protokoll, Kennzahlen) oder direkt `http://<container-ip>:8090/api/export`.
+Auf der Kommandozeile:
+
+```bash
+cd /opt/ki-heizung/sim
+sudo -u ki-heizung /opt/ki-heizung/venv/bin/python -m ki_sim export --daten /var/lib/ki-heizung/sim-aufzeichnung \
+  --server-daten /var/lib/ki-heizung/sim --aus /opt/ki-heizung/sim/runs/export.zip
+```
 
 ## 6. Updates
 
