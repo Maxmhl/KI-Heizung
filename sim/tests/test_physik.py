@@ -105,3 +105,15 @@ def test_weather_forecast_differs_but_tracks_truth():
     assert p.weather.forecast(p.now, 24) == fc  # reproduzierbar
     noon = p.now.replace(hour=12)
     assert p.weather.at(noon)[1] > 50 and p.weather.at(noon - timedelta(hours=11))[1] == 0
+
+
+def test_weather_falls_back_to_synthetic_without_internet(monkeypatch):
+    import ki_sim.weather as w
+
+    def boom(*a, **k):
+        raise OSError("offline")
+
+    monkeypatch.setattr(w, "_openmeteo_live", boom)
+    sc = load_scenario("schnelltest")
+    weather = w.Weather({**sc.anlage["wetter"], "typ": "openmeteo_live"}, 48.1, 11.6, sc.start, 2)
+    assert -30 < weather.at(sc.start)[0] < 30

@@ -17,11 +17,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import logging
+
 import numpy as np
 
 from .config import SIM_DIR
 
 CACHE_DIR = SIM_DIR / "cache"
+_LOGGER = logging.getLogger("ki_sim.weather")
 
 
 def sun_elevation_deg(t: datetime, lat: float, lon: float) -> float:
@@ -75,10 +78,13 @@ class Weather:
             self.series = self._synthetic(t0, hours)
         elif typ == "csv":
             self.series = _from_csv(Path(cfg["datei"]))
-        elif typ == "openmeteo_archiv":
-            self.series = _openmeteo_archive(lat, lon, t0, hours)
-        elif typ == "openmeteo_live":
-            self.series = _openmeteo_live(lat, lon)
+        elif typ in ("openmeteo_archiv", "openmeteo_live"):
+            try:
+                self.series = (_openmeteo_archive(lat, lon, t0, hours) if typ == "openmeteo_archiv"
+                               else _openmeteo_live(lat, lon))
+            except Exception as exc:  # noqa: BLE001 - ohne Internet nicht abstürzen
+                _LOGGER.warning("Open-Meteo nicht erreichbar (%s) – synthetisches Wetter", exc)
+                self.series = self._synthetic(t0, hours)
         else:
             raise ValueError(f"Unbekannte Wetterquelle: {typ}")
         self.err_k = float(cfg.get("prognose_fehler_k", 0.6))
