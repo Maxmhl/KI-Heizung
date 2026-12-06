@@ -67,6 +67,8 @@ class Simulation:
         self._woodlog = 0
         self._last_state: dict[str, Any] | None = None
         self.listeners: list[Any] = []  # Callbacks je Schritt (Web-API, MQTT)
+        self.plans: deque[dict[str, Any]] = deque(maxlen=400)  # alle KI-Pläne für den Export
+        self.recorder: Any = None  # export.Recorder, wenn mit --daten aufgezeichnet wird
 
     @property
     def now(self) -> datetime:
@@ -138,7 +140,10 @@ class Simulation:
         return msg
 
     def _log(self, text: str, level: str = "info") -> None:
-        self.log.append({"t": self.now.astimezone(self.tz).isoformat(), "text": text, "level": level})
+        entry = {"t": self.now.astimezone(self.tz).isoformat(), "text": text, "level": level}
+        self.log.append(entry)
+        if self.recorder is not None:
+            self.recorder.log(entry)
         if len(self.log) > 2000:
             del self.log[:500]
 
@@ -220,11 +225,17 @@ class Simulation:
         self._last_state = state
         if self.server:
             self.server.observe(state)
-            if self.server.maybe_plan(p.now) is not None:
+            new_plan = self.server.maybe_plan(p.now)
+            if new_plan is not None:
+                self.record_plan(new_plan)
                 self._handle_notifications()
         minute = int((p.now - self.start).total_seconds() // 60)
         if minute % HISTORY_EVERY_MIN == 0:
-            self.history.append(self.history_record())
+            rec = self.history_record()
+            self.history.append(rec)
+            if self.recorder is not None:
+                self.recorder.history(rec)
+                self.recorder.tick(self)
         for cb in list(self.listeners):
             cb(self)
 
@@ -241,6 +252,12 @@ class Simulation:
             deadline = datetime.fromisoformat(n["deadline"]) if n.get("deadline") else None
             self.plant.wood.notify(self.now, deadline, self.plant.occupants.persons_home(self.now), len(self.log))
             self._log(f"KI: {n['message']}", "info")
+
+    def record_plan(self, plan: dict[str, Any]) -> None:
+        """Fahrplan merken (Export); im Live-Betrieb vom echten Server per MQTT."""
+        self.plans.append(plan)
+        if self.recorder is not None:
+            self.recorder.plan(plan)
 
     def notify(self, note: dict[str, Any]) -> None:
         """Benachrichtigung vom echten Server (heizung/notify) im Live-Betrieb."""

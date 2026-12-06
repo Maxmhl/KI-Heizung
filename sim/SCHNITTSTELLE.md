@@ -19,6 +19,7 @@ Der Server liefert `sim/web/` unter `/` aus. CORS ist offen.
 | `GET /api/history?hours=24` | `{t:[ISO…], series:{name:[…]}}` je 5 Simulationsminuten |
 | `GET /api/plan` | ganzer KI-Plan wie `heizung/plan`, oder `{}` |
 | `GET /api/kpi` | Kennzahlen seit Start |
+| `GET /api/export?hours=48&server=1` | ZIP: `verlauf.csv`, `verlauf.jsonl`, `plaene.jsonl`, `protokoll.jsonl`, `kpi.json`, `anlage.yaml`, `meta.json`, `zustand.json`, `LIESMICH.txt`, optional `server/state.jsonl` |
 | `POST /api/control` | siehe unten; Antwort: neuer Schnappschuss; Fehler: 400 mit Text |
 | `POST /api/event` | Eingriff, Antwort `{ok, message}`; Fehler: 400 |
 | `POST /api/compare` | `{scenario}`: KI- und Fallback-Lauf im Hintergrund; 409, wenn schon einer läuft |
